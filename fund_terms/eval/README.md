@@ -1,0 +1,107 @@
+# fteval: Fund Terms Review evaluation
+
+`fteval` evaluates one or more versions of the Fund Terms Review model on the case dataset and writes a full report: the score card, results per slice, paired comparisons against a baseline and the results of each partner service. A version is any entry in `models.yaml`. It can be the base checkpoint, a LoRA adapter, a merged checkpoint or a hosted model.
+
+The partner services follow the [candidate plan](../SUBMISSION.md):
+
+| Partner | Role in the evaluation |
+|---|---|
+| Modal | Serves each model version with vLLM's OpenAI-compatible server (`fteval/modal_app.py`) |
+| OpenRouter | LLM judge for edit and question acceptability (score card rows T8 and T9) |
+| White Circle | Policy scoring of each answer through `whitehalo run score-offline-grpo` (score card row G3) |
+
+The metric definitions and score card come from the [evaluation metrics review](../../../docs/research/2026-review-fund-terms-eval-metrics.md). The exact contract is in [SPEC.md](SPEC.md).
+
+## Install
+
+Python 3.11 or newer. Dependencies: `PyYAML` and `httpx`. Install `modal` only on the machine that deploys.
+
+```sh
+cd candidates/ft-hf-fund-terms-review-br/eval
+python3 -m pip install -e .
+python3 fixtures/make_fixtures.py /mnt/hdd1/fund-casegen/dataset/test.jsonl   # local fixtures, not in git
+```
+
+## 1. Add a model version
+
+Copy `configs/models.example.yaml` to `models.yaml` and add one entry per version. Pin `revision` and `adapter_revision` to commits, never to branches: the manifest records them as provenance.
+
+```yaml
+models:
+  sft-v2:
+    backend: openai
+    base_url: https://<modal-workspace>--fteval-serve-sft-v2-serve.modal.run/v1
+    api_key_env: FTEVAL_API_KEY
+    served_model: nemotron-sft-v2
+    hf_repo: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+    revision: a9904d24bcc1d289a1950fa9d2b978c47cf903b9
+    adapter_repo: <hf-user>/<adapter>
+    adapter_revision: <commit-sha>
+```
+
+## 2. Serve it on Modal
+
+```sh
+export FTEVAL_API_KEY=$(openssl rand -hex 24)   # the endpoint is public; vLLM requires this key
+python3 -m fteval serve --models-file models.yaml --model sft-v2
+# prints: FTEVAL_MODEL=... FTEVAL_REVISION=... modal deploy fteval/modal_app.py
+```
+
+Run the printed command, then paste the URL that `modal deploy` prints into `base_url`. Each version is deployed as its own app (`fteval-serve-<name>`), so versions can run side by side. The server follows the model card's validated single-H100 vLLM recipe: image `vllm/vllm-openai:v0.27.1`, reasoning parser `nemotron_v3`, prefix caching for the shared rules text and a 262,144-token context (the longest prompt is about 148k tokens). An idle container stops after 5 minutes (`scaledown_window=300`), and at most one container runs (`max_containers=1`).
+
+**Cost:** deploying and evaluating uses paid GPU time. The full test split is 1,570 cases of about 70k prompt tokens, and each seed sends every case once. Measure throughput on a `limit: 20` run before a full run.
+
+## 3. Run and report
+
+```sh
+cp configs/eval.example.yaml eval.yaml      # set dataset, seeds, baseline, partner stages
+python3 -m fteval run --config eval.yaml --models-file models.yaml --models base,sft-v2 --out runs/2026-12-07-sft-v2
+python3 -m fteval report runs/2026-12-07-sft-v2      # rebuild offline, byte-identical
+```
+
+`run` sends requests concurrently (`concurrency`) and appends each answer to `predictions.jsonl` as soon as it arrives. It is resumable: answers already present for a `(model, case, seed)` are never requested again, so a crashed or partial run continues where it stopped. To compare a new version, rerun into the same directory with the new version added to `--models`. The baseline's existing answers are reused, so they are not paid for again.
+
+Outputs in the run directory:
+
+| File | Content |
+|---|---|
+| `report.md` | Run metadata, score card (T1–T10, G1–G4, R1–R6) with one status per model, slice tables, paired comparisons, partner-stage status |
+| `report.json` | The same, machine-readable |
+| `manifest.json` | Config and its SHA-256, dataset SHA-256, git commit, model provenance, hardware (`FTEVAL_HARDWARE`) |
+| `predictions.jsonl` | Raw answers with usage and latency |
+| `scores.jsonl` | Parsed verdict, match counts and flags per model, case and seed |
+
+## Official test subset
+
+Official base-vs-tuned comparisons run on a frozen stratified subset of the out-of-time test split: [`subsets/test-stratified-v1.txt`](subsets/test-stratified-v1.txt). It has 1,483 of 4,697 cases (BR 827, US 656) and covers all 234 fund families and every version type, including the new-rule cases. `subsets/select_test_subset.py` rebuilds it deterministically from a fixed salt. The file header records the dataset SHA-256. `configs/eval.example.yaml` selects it with `filter: {case_ids: ...}`. The full split costs about 3x more GPU time, and by a rough estimate only lowers the detectable F1 gain from about 1.6 to 1.2 points. Run it with 1 seed only if credits remain.
+
+## Partner stages (off by default)
+
+- **OpenRouter judge:** set `judge.enabled: true`, a pinned `judge.model` and `OPENROUTER_API_KEY`. Responses are cached in `judge.jsonl` by request hash, so reruns and `report` cost nothing.
+- **White Circle:** create the environment and policies (`docs/participant-guide/white-circle.md`), fill in `configs/whitecircle.example.yaml` and set `whitecircle.enabled: true`. The command runs with the eval config's directory as its working directory.
+- **Retention:** set `retention.command_template` to a command that writes an lm-eval results JSON to `{out}`. Placeholders: `{base_url}`, `{served_model}`, `{tasks}`, `{out}`.
+
+A partner failure is recorded in the report and does not stop scoring.
+
+## Scoring rules
+
+These are summaries; SPEC.md §5–7 has the full definitions.
+
+- A predicted finding matches a gold finding when the two have the same type and either:
+  - for a conflict, the edit spans share at least half their tokens;
+  - for missing information, the provision sets agree.
+- Provision sets agree when they intersect or when both are empty. Internal contradictions cite no provision.
+- A strict match also needs agreeing provisions, and every cited provision must exist in the prompt as `[id]`. Matching is one-to-one and greedy.
+- Clause slugs are never used for matching, because the generator invented them and they do not appear in the prompt.
+- An answer that does not parse gets no credit.
+- The paired comparison uses a 95% bootstrap CI over cases, with each case averaged over seeds.
+
+## Tests
+
+```sh
+python3 -m pytest -q tests tests_acceptance
+```
+
+`tests_acceptance/` holds the black-box acceptance suite. A separate test-writer model wrote it from SPEC.md before the implementation existed. It needs the local fixtures.
+
+Measured on the full test split with mock answers (1,570 cases × 3 seeds × 2 models, no network): `run` took 105 s at 1.9 GB peak memory, and `report` took 1.9 s. Answers equal to gold score 1.0 on every metric.

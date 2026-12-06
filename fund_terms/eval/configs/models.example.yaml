@@ -1,0 +1,28 @@
+# Model versions to evaluate. Each key is a version name used with --models.
+# `fteval serve --model <name>` prints the Modal deploy command and the endpoint URL.
+models:
+  base:
+    backend: openai
+    base_url: https://<modal-workspace>--fteval-serve-nemotron-base-serve.modal.run/v1
+    api_key_env: FTEVAL_API_KEY        # the same key the Modal endpoint was deployed with
+    served_model: nemotron-base
+    hf_repo: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+    revision: a9904d24bcc1d289a1950fa9d2b978c47cf903b9
+    adapter_repo: null
+    adapter_revision: null
+    gpu: H100:1                        # model card validates BF16 on one H100 80GB
+    max_model_len: 262144              # longest prompt is about 148k tokens; answers up to 16k
+  sft-v1:
+    backend: openai
+    base_url: https://<modal-workspace>--fteval-serve-sft-v1-serve.modal.run/v1
+    api_key_env: FTEVAL_API_KEY
+    served_model: nemotron-sft-v1      # the adapter's name on the server
+    hf_repo: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+    revision: a9904d24bcc1d289a1950fa9d2b978c47cf903b9
+    adapter_repo: <hf-user>/<fund-terms-lora>
+    adapter_revision: <commit-sha>     # pin a commit, never a branch
+    gpu: H100:1
+    max_model_len: 262144
+  mock-gold:
+    backend: mock                      # offline check: replays answers from a JSONL file
+    mock_predictions: ../fixtures/gold_predictions.jsonl

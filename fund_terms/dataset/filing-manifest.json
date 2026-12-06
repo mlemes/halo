@@ -1,0 +1,132 @@
+{
+  "version": "2026-12-02.1",
+  "collection": "historical_filing_pilot",
+  "documents": [
+    {
+      "jurisdiction": "BR",
+      "fund_id": "00.832.435/0001-00",
+      "class_id": "00.832.435/0001-00",
+      "filing_id": "DOC_REGUL_7480_179298_2026_02.pdf",
+      "document_type": "REGUL FDO",
+      "official_url": "https://web.cvm.gov.br/app/fundosweb/fundos/regulamento/obter/por/arquivo/DOC_REGUL_7480_179298_2026_02.pdf",
+      "retrieved_from": "https://web.cvm.gov.br/app/fundosweb/fundos/regulamento/obter/por/arquivo/DOC_REGUL_7480_179298_2026_02.pdf",
+      "filed_on": "2026-02-13",
+      "document_date": "2026-02-13",
+      "effective_on": null,
+      "retrieved_on": "2026-12-02",
+      "status": "downloaded",
+      "role": "pilot_source",
+      "parent_filing_id": null,
+      "index_url": "https://dados.cvm.gov.br/dados/FI/DOC/EVENTUAL/DADOS/eventual_fi_2026.csv",
+      "index_sha256": "66bb31c0c891ea308c08f19da9e7a09894463c8670e3322a34fd127f6aa75dd1",
+      "reuse_terms": "Fund-authored text. Redistribution rights unverified.",
+      "local_path": ".cache/fund-filings/eb25440a2f1860f6a5e21ecbd6bbd68b88675acda3c55a6a350d8ae899c5b7e6/DOC_REGUL_7480_179298_2026_02.pdf",
+      "sha256": "eb25440a2f1860f6a5e21ecbd6bbd68b88675acda3c55a6a350d8ae899c5b7e6",
+      "bytes": 256909,
+      "embedded_documents": [
+        {
+          "document_type": "class_annex",
+          "starts_on_page": 6
+        },
+        {
+          "document_type": "subclass_appendix",
+          "section": "4 (Resgates)",
+          "section_page": 17
+        }
+      ]
+    },
+    {
+      "jurisdiction": "BR",
+      "fund_id": "00.832.435/0001-00",
+      "class_id": "00.832.435/0001-00",
+      "filing_id": "DOC_ANEXO_17385_42473_2026_02.pdf",
+      "document_type": "SGF ANEXO",
+      "official_url": "https://web.cvm.gov.br/app/fundosweb/classes/cotas/anexo/obter/por/arquivo/DOC_ANEXO_17385_42473_2026_02.pdf",
+      "retrieved_from": "https://web.cvm.gov.br/app/fundosweb/classes/cotas/anexo/obter/por/arquivo/DOC_ANEXO_17385_42473_2026_02.pdf",
+      "filed_on": "2026-02-13",
+      "document_date": "2026-02-13",
+      "effective_on": null,
+      "retrieved_on": "2026-12-02",
+      "status": "downloaded",
+      "role": "class_annex",
+      "parent_filing_id": "DOC_REGUL_7480_179298_2026_02.pdf",
+      "index_url": "https://dados.cvm.gov.br/dados/FI/DOC/EVENTUAL/DADOS/eventual_fi_2026.csv",
+      "index_sha256": "66bb31c0c891ea308c08f19da9e7a09894463c8670e3322a34fd127f6aa75dd1",
+      "reuse_terms": "Fund-authored text. Redistribution rights unverified.",
+      "local_path": ".cache/fund-filings/eb25440a2f1860f6a5e21ecbd6bbd68b88675acda3c55a6a350d8ae899c5b7e6/DOC_REGUL_7480_179298_2026_02.pdf",
+      "sha256": "eb25440a2f1860f6a5e21ecbd6bbd68b88675acda3c55a6a350d8ae899c5b7e6",
+      "bytes": 256909,
+      "notes": "The CVM annex URL returns the same PDF bytes as the fund regulation URL."
+    },
+    {
+      "jurisdiction": "US",
+      "fund_id": "0001735964",
+      "class_id": null,
+      "share_classes": [
+        "A",
+        "I"
+      ],
+      "filing_id": "0001398344-19-004098",
+      "document_type": "N-2/A",
+      "official_url": "https://www.sec.gov/Archives/edgar/data/1735964/000139834419004098/fp0040238_n2a.htm",
+      "retrieved_from": "https://edgar-mirror.sec-api.io/Archives/edgar/data/1735964/000139834419004098/fp0040238_n2a.htm",
+      "filed_on": "2019-03-05",
+      "document_date": "2019-03-05",
+      "effective_on": null,
+      "registration_effective_on": "2019-03-06",
+      "effective_date_evidence_url": "https://www.sec.gov/Archives/edgar/data/1735964/000114554920032490/fp0054306_nportex.htm",
+      "retrieved_on": "2026-12-02",
+      "status": "downloaded",
+      "role": "pilot_source",
+      "related_filing_id": "0001398344-19-003588",
+      "reuse_terms": "Fund-authored text. Redistribution rights unverified.",
+      "filing_index": {
+        "official_url": "https://www.sec.gov/Archives/edgar/data/1735964/000139834419004098/0001398344-19-004098-index.htm",
+        "retrieved_from": "https://edgar-mirror.sec-api.io/Archives/edgar/data/1735964/000139834419004098/0001398344-19-004098-index.htm",
+        "local_path": ".cache/fund-filings/bbb936da60b882b384189d0f23365f084c7eebd4bed1c85d8fc34def2dab0e53/0001398344-19-004098-index.htm",
+        "sha256": "bbb936da60b882b384189d0f23365f084c7eebd4bed1c85d8fc34def2dab0e53",
+        "bytes": 10255
+      },
+      "local_path": ".cache/fund-filings/0645104f6df96406b88e7f240eea50e3bbd6fef3e9ed30f7d9f84e8206d87361/fp0040238_n2a.htm",
+      "sha256": "0645104f6df96406b88e7f240eea50e3bbd6fef3e9ed30f7d9f84e8206d87361",
+      "bytes": 1177757,
+      "relation": "follows_previous_amendment",
+      "attachment_notes": "The repurchase clause is in the main HTML. The filing index lists graphics, counsel's opinion and consent (EX-99.25.L), and the auditor's consent (EX-99.25.N). These are outside the pilot clause scope."
+    },
+    {
+      "jurisdiction": "US",
+      "fund_id": "0001735964",
+      "class_id": null,
+      "share_classes": [
+        "A",
+        "I"
+      ],
+      "filing_id": "0001398344-19-004437",
+      "document_type": "497",
+      "official_url": "https://www.sec.gov/Archives/edgar/data/1735964/000139834419004437/fp0040304_497.htm",
+      "retrieved_from": "https://edgar-mirror.sec-api.io/Archives/edgar/data/1735964/000139834419004437/fp0040304_497.htm",
+      "filed_on": "2019-03-08",
+      "document_date": "2019-03-06",
+      "effective_on": null,
+      "registration_effective_on": "2019-03-06",
+      "effective_date_evidence_url": "https://www.sec.gov/Archives/edgar/data/1735964/000114554920032490/fp0054306_nportex.htm",
+      "retrieved_on": "2026-12-02",
+      "status": "downloaded",
+      "role": "later_provenance_only",
+      "related_filing_id": "0001398344-19-004098",
+      "reuse_terms": "Fund-authored text. Redistribution rights unverified.",
+      "filing_index": {
+        "official_url": "https://www.sec.gov/Archives/edgar/data/1735964/000139834419004437/0001398344-19-004437-index.htm",
+        "retrieved_from": "https://edgar-mirror.sec-api.io/Archives/edgar/data/1735964/000139834419004437/0001398344-19-004437-index.htm",
+        "local_path": ".cache/fund-filings/236284005a3e5d2043559d9952a8c0b227a5c2da0088da1418496a65eaede8e6/0001398344-19-004437-index.htm",
+        "sha256": "236284005a3e5d2043559d9952a8c0b227a5c2da0088da1418496a65eaede8e6",
+        "bytes": 8196
+      },
+      "local_path": ".cache/fund-filings/2acec252a16cfb9a1fa66464506264ef1eaec05f0bd1e720c75f2297c1eb9252/fp0040304_497.htm",
+      "sha256": "2acec252a16cfb9a1fa66464506264ef1eaec05f0bd1e720c75f2297c1eb9252",
+      "bytes": 1071931,
+      "relation": "final_prospectus_for_registration_statement",
+      "attachment_notes": "The repurchase clause is in the main HTML. The remaining files listed in the filing index are graphics outside the pilot clause scope."
+    }
+  ]
+}

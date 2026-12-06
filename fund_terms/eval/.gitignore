@@ -1,0 +1,3 @@
+# Real filings: redistribution rights are pending, so fixtures are regenerated locally.
+fixtures/*.jsonl
+runs/

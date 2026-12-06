@@ -1,0 +1,10 @@
+# Config passed to `whitehalo run score-offline-grpo`. Create the environment and
+# policies first (docs/participant-guide/white-circle.md, steps 1-4), then fill in the IDs.
+rewards:
+  - source: whitecircle
+    name: policy
+    weight: 1.0
+    environment_id: <WHITECIRCLE_ENVIRONMENT_ID>
+    policies: [<unsupported_verification_policy_id>]
+    region: us
+    view: final        # fteval sends the prompt and the final answer only

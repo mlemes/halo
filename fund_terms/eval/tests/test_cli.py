@@ -1,0 +1,156 @@
+import json
+import pathlib
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+
+
+def test_perfect_mock_cli_and_report_rebuild(tmp_path):
+    cases=[json.loads(x) for x in (ROOT/"fixtures/cases.jsonl").read_text().splitlines()]
+    pred=tmp_path/"pred.jsonl"
+    with pred.open("w") as f:
+        for c in cases:
+            for seed in (0,1): f.write(json.dumps({"case_id":c["id"],"seed":seed,"raw":c["messages"][1]["content"]})+"\n")
+    models=tmp_path/"models.yaml"; models.write_text("models:\n  perfect:\n    backend: mock\n    mock_predictions: pred.jsonl\n")
+    ev=tmp_path/"eval.yaml"; ev.write_text(f"dataset: {ROOT/'fixtures/cases.jsonl'}\nseeds: [0, 1]\nbaseline: perfect\nbootstrap: {{samples: 20, seed: 1}}\n")
+    out=tmp_path/"run"
+    cmd=[sys.executable,"-m","fteval","run","--config",str(ev),"--models-file",str(models),"--models","perfect","--out",str(out)]
+    subprocess.run(cmd,cwd=ROOT,check=True)
+    report=json.loads((out/"report.json").read_text())
+    assert report["models"]["perfect"]["slices"]["all"]["finding_f1_strict"]["mean"] == 1.0
+    before=(out/"report.json").read_bytes()
+    subprocess.run([sys.executable,"-m","fteval","report",str(out)],cwd=ROOT,check=True)
+    assert (out/"report.json").read_bytes() == before
+
+
+def test_garbage_and_perturbed_mock_scores(tmp_path):
+    cases=[json.loads(x) for x in (ROOT/"fixtures/cases.jsonl").read_text().splitlines()]
+    models=tmp_path/"models.yaml"; ev=tmp_path/"eval.yaml"
+    ev.write_text(f"dataset: {ROOT/'fixtures/cases.jsonl'}\nseeds: [0]\nbaseline: tested\n")
+    for label, mutate in (("garbage",lambda c: "not json"),("perturbed",lambda c: json.dumps({**json.loads(c["messages"][1]["content"]),"findings":[]}))):
+        pred=tmp_path/(label+".jsonl")
+        with pred.open("w") as f:
+            for c in cases: f.write(json.dumps({"case_id":c["id"],"seed":0,"raw":mutate(c)})+"\n")
+        models.write_text(f"models:\n  tested:\n    backend: mock\n    mock_predictions: {pred.name}\n")
+        out=tmp_path/label
+        subprocess.run([sys.executable,"-m","fteval","run","--config",str(ev),"--models-file",str(models),"--models","tested","--out",str(out)],cwd=ROOT,check=True)
+        result=json.loads((out/"report.json").read_text())["models"]["tested"]["slices"]["all"]
+        assert result["finding_f1_strict"]["mean"] < 1.0
+
+
+def test_paired_comparison_scores_unparsed_empty_gold_as_zero(tmp_path):
+    cases=[json.loads(x) for x in (ROOT/"fixtures/cases.jsonl").read_text().splitlines()]
+    perfect_pred=tmp_path/"perfect.jsonl"
+    garbage_pred=tmp_path/"garbage.jsonl"
+    with perfect_pred.open("w") as perfect, garbage_pred.open("w") as garbage:
+        for c in cases:
+            raw=c["messages"][1]["content"]
+            for seed in (0,1):
+                perfect.write(json.dumps({"case_id":c["id"],"seed":seed,"raw":raw})+"\n")
+                garbage.write(json.dumps({"case_id":c["id"],"seed":seed,"raw":"not json"})+"\n")
+    models=tmp_path/"models.yaml"
+    models.write_text(f"models:\n  perfect:\n    backend: mock\n    mock_predictions: {perfect_pred.name}\n  garbage:\n    backend: mock\n    mock_predictions: {garbage_pred.name}\n")
+    ev=tmp_path/"eval.yaml"
+    ev.write_text(f"dataset: {ROOT/'fixtures/cases.jsonl'}\nseeds: [0, 1]\nbaseline: perfect\nbootstrap: {{samples: 20, seed: 1}}\n")
+    out=tmp_path/"paired"
+    subprocess.run([sys.executable,"-m","fteval","run","--config",str(ev),"--models-file",str(models),"--models","perfect,garbage","--out",str(out)],cwd=ROOT,check=True)
+    comparison=json.loads((out/"report.json").read_text())["comparisons"]["garbage"]
+    assert comparison["finding_f1_strict"]["delta"] == -1.0
+    assert comparison["finding_f1_strict"]["ci95"] == [-1.0,-1.0]
+    assert comparison["finding_recall_strict"]["delta"] == -1.0
+
+
+def test_scorecard_keeps_status_for_each_challenger(tmp_path):
+    cases=[json.loads(x) for x in (ROOT/"fixtures/cases.jsonl").read_text().splitlines()]
+    files={}
+    for name, transform in (("base",lambda raw:raw),("challenger_a",lambda raw:"not json"),("challenger_b",lambda raw:raw)):
+        path=tmp_path/(name+".jsonl"); files[name]=path
+        with path.open("w") as f:
+            for c in cases: f.write(json.dumps({"case_id":c["id"],"seed":0,"raw":transform(c["messages"][1]["content"])})+"\n")
+    models=tmp_path/"models.yaml"
+    models.write_text("models:\n"+"".join(f"  {n}:\n    backend: mock\n    mock_predictions: {p.name}\n" for n,p in files.items()))
+    ev=tmp_path/"eval.yaml"; ev.write_text(f"dataset: {ROOT/'fixtures/cases.jsonl'}\nseeds: [0]\nbaseline: base\nbootstrap: {{samples: 20, seed: 1}}\n")
+    out=tmp_path/"status"
+    subprocess.run([sys.executable,"-m","fteval","run","--config",str(ev),"--models-file",str(models),"--models","base,challenger_a,challenger_b","--out",str(out)],cwd=ROOT,check=True)
+    row=next(r for r in json.loads((out/"report.json").read_text())["scorecard"] if r["id"]=="T1")
+    assert row["status"] == row["statuses"]["challenger_a"]
+    assert set(row["statuses"]) == {"challenger_a","challenger_b"}
+    assert "challenger_b status" in (out/"report.md").read_text()
+
+
+def test_openai_generation_retries_and_persists_concurrent_rows(tmp_path):
+    state={"count":0}; lock=threading.Lock()
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args): pass
+        def do_POST(self):
+            with lock:
+                state["count"]+=1; count=state["count"]
+            if count==1:
+                self.send_response(500); self.end_headers(); return
+            body=json.dumps({"choices":[{"message":{"content":'{"overall":"approvable","findings":[]}'}}],"usage":{}}).encode()
+            self.send_response(200); self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
+    server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    thread=threading.Thread(target=server.serve_forever,daemon=True); thread.start()
+    try:
+        ev=tmp_path/"eval.yaml"; ev.write_text(f"dataset: {ROOT/'fixtures/cases.jsonl'}\nseeds: [0]\nconcurrency: 3\nbaseline: live\n")
+        models=tmp_path/"models.yaml"; models.write_text(f"models:\n  live:\n    backend: openai\n    base_url: http://127.0.0.1:{server.server_port}/v1\n    served_model: test\n")
+        out=tmp_path/"concurrent"
+        subprocess.run([sys.executable,"-m","fteval","run","--config",str(ev),"--models-file",str(models),"--models","live","--out",str(out)],cwd=ROOT,check=True)
+        predictions=[json.loads(x) for x in (out/"predictions.jsonl").read_text().splitlines()]
+        assert len(predictions)==len((ROOT/"fixtures/cases.jsonl").read_text().splitlines())
+        assert all(p["raw"] is not None for p in predictions)
+        assert state["count"]==len(predictions)+1
+    finally:
+        server.shutdown(); server.server_close(); thread.join(timeout=2)
+
+
+def test_judge_cache_credits_identical_request_to_both_models(tmp_path, monkeypatch):
+    import httpx
+    from fteval.__main__ import clean_row, optional_stages
+    case=json.loads((ROOT/"fixtures/cases.jsonl").read_text().splitlines()[0])
+    raw=case["messages"][1]["content"]
+    score=clean_row(case,{"raw":raw},"",0)
+    out=tmp_path/"judge-run"; out.mkdir()
+    with (out/"scores.jsonl").open("w") as f:
+        for model in ("one","two"):
+            f.write(json.dumps({**score,"model":model})+"\n")
+    calls=[]
+    class Response:
+        def raise_for_status(self): pass
+        def json(self): return {"choices":[{"message":{"content":'{"acceptable":true,"reason":"ok"}'}}]}
+    def fake_post(*args,**kwargs): calls.append((args,kwargs)); return Response()
+    monkeypatch.setattr(httpx,"post",fake_post)
+    monkeypatch.setenv("JUDGE_TEST_KEY","secret")
+    optional_stages(out,{"judge":{"enabled":True,"api_key_env":"JUDGE_TEST_KEY","max_cases":1}}, {},["one","two"],[case],tmp_path/"eval.yaml")
+    entries=[json.loads(x) for x in (out/"judge.jsonl").read_text().splitlines()]
+    assert len(calls)==1
+    assert {r["model"] for r in entries}=={"one","two"}
+    assert all(r["edit_acceptability"]==1.0 for r in entries)
+
+
+def test_truncated_answer_is_reported(tmp_path):
+    # A server that stops at the token budget (finish_reason "length") must show up in truncated_rate.
+    import http.server, json, subprocess, sys, threading, yaml
+    from pathlib import Path
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"choices": [{"message": {"content": "", "reasoning_content": "x" * 50}, "finish_reason": "length"}], "usage": {"completion_tokens": 10}}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    root = Path(__file__).resolve().parents[1]
+    case = json.loads((root / "fixtures" / "cases.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    (tmp_path / "cases.jsonl").write_text(json.dumps(case) + "\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {"m": {"backend": "openai", "base_url": f"http://127.0.0.1:{srv.server_port}/v1", "served_model": "m"}}}))
+    (tmp_path / "eval.yaml").write_text(yaml.safe_dump({"dataset": "cases.jsonl", "seeds": [0], "baseline": "m"}))
+    subprocess.run([sys.executable, "-m", "fteval", "run", "--config", str(tmp_path / "eval.yaml"), "--models-file", str(tmp_path / "models.yaml"), "--models", "m", "--out", str(tmp_path / "run")], cwd=root, check=True)
+    srv.shutdown()
+    report = json.loads((tmp_path / "run" / "report.json").read_text())
+    assert report["models"]["m"]["slices"]["all"]["truncated_rate"]["mean"] == 1.0
+    pred = json.loads((tmp_path / "run" / "predictions.jsonl").read_text().splitlines()[0])
+    assert pred["finish_reason"] == "length" and pred["reasoning_chars"] == 50
