@@ -292,6 +292,20 @@ def score(cases: str, rollouts_path: str, tag: str, expected_policies: int = 3, 
     return out_dir
 
 
+
+def pilot_spec(spec: dict) -> dict:
+    """The pilot's copy of an arm config. Eight groups make one optimizer step, so the real run's warmup would keep
+    it at learning rate 0, and the real run's ``test_size: 0.05`` would hold at least one of the eight groups out of
+    training (found in the local smoke run). ``test_size: null`` is Halo's "no split", which needs evaluation off."""
+    out = dict(spec)
+    out["warmup_steps"] = 0
+    out["test_size"] = None
+    out["eval_strategy"] = "no"
+    out.pop("eval_steps", None)
+    out.pop("num_eval_examples", None)
+    return out
+
+
 @app.function(
     image=train_image,
     gpu="H200:8",
@@ -333,7 +347,7 @@ def train(arm: str, data_dir: str = DATA_DIR, tag: str = "", pilot: bool = False
         spec["output_dir"] = f"{output_dir}{suffix}"
         spec["run_name"] = f"grpo-arm-{arm}{suffix}"
         if pilot:
-            spec["warmup_steps"] = 0
+            spec = pilot_spec(spec)
         output_dir = spec["output_dir"]
         config = f"/tmp/grpo_arm_{arm}{suffix}.yaml"
         Path(config).write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")

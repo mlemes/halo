@@ -220,3 +220,27 @@ def test_judge_prompt_labels_reference_fix_and_routes_provider(tmp_path):
     assert len(seen) == 1 and seen[0]["provider"] == {"only": ["baseten"], "allow_fallbacks": False}
     text = seen[0]["messages"][0]["content"]
     assert "Expert reference fix: delete" in text and "faulty wording, not the correct answer" in text and "[p-1]" in text
+
+
+def test_generation_requests_thinking_off_unless_sampling_overrides(tmp_path):
+    # SFT trains "<think></think>{json}"; vLLM's default template would open "<think>\n" instead.
+    import http.server, json, subprocess, sys, threading, yaml
+    from pathlib import Path
+    seen = []
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"choices": [{"message": {"content": '{"overall": "approvable", "findings": []}'}, "finish_reason": "stop"}]}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    root = Path(__file__).resolve().parents[1]
+    case = json.loads((root / "fixtures" / "cases.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    (tmp_path / "cases.jsonl").write_text(json.dumps(case) + "\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {"m": {"backend": "openai", "base_url": f"http://127.0.0.1:{srv.server_port}/v1", "served_model": "m"}}}))
+    for i, sampling in enumerate([{"temperature": 0.6}, {"temperature": 0.6, "chat_template_kwargs": {"enable_thinking": True}}]):
+        (tmp_path / "eval.yaml").write_text(yaml.safe_dump({"dataset": "cases.jsonl", "seeds": [0], "baseline": "m", "sampling": sampling}))
+        subprocess.run([sys.executable, "-m", "fteval", "run", "--config", str(tmp_path / "eval.yaml"), "--models-file", str(tmp_path / "models.yaml"), "--models", "m", "--out", str(tmp_path / f"run{i}")], cwd=root, check=True)
+    srv.shutdown()
+    assert seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen[1]["chat_template_kwargs"] == {"enable_thinking": True}

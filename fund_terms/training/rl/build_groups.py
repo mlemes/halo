@@ -11,6 +11,7 @@ import json
 import math
 import sys
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 
 import _paths  # noqa: F401
@@ -143,6 +144,31 @@ def _case_reason(rollout: dict, cases_by_id: dict, case_counts: Counter) -> tupl
     return None, case
 
 
+def _arguments_as_mappings(messages: list[dict]) -> list[dict]:
+    """``messages`` with every tool call's JSON-string ``arguments`` parsed into a mapping (a copy; the row keeps
+    the served spelling). Arguments that are not a JSON object are left as given."""
+    out = []
+    for message in messages:
+        calls = message.get("tool_calls")
+        if not calls:
+            out.append(message)
+            continue
+        parsed = []
+        for call in calls:
+            function = dict(call.get("function") or {})
+            arguments = function.get("arguments")
+            if isinstance(arguments, str):
+                try:
+                    value = json.loads(arguments)
+                except json.JSONDecodeError:
+                    value = None
+                if isinstance(value, dict):
+                    function["arguments"] = value
+            parsed.append({**call, "function": function})
+        out.append({**message, "tool_calls": parsed})
+    return out
+
+
 def _token_counter_from_path(path: str):
     """A chat-template token counter; ``transformers`` is imported only for a measured run.
 
@@ -156,9 +182,18 @@ def _token_counter_from_path(path: str):
 
     def count(messages: list[dict], tools: list[dict]) -> int:
         # enable_thinking=False is what collect_rollouts.py served with (THINKING_KWARGS); count that render.
+        # Rollouts keep tool-call arguments as the JSON string the server returned. The Nemotron template calls
+        # ``.items()`` on them, so parse them into mappings first, as halo's render_chat_template does at training.
         ids = tokenizer.apply_chat_template(
-            messages, tools=tools, tokenize=True, add_generation_prompt=bool(tools), enable_thinking=False
+            _arguments_as_mappings(messages),
+            tools=tools,
+            tokenize=True,
+            add_generation_prompt=bool(tools),
+            enable_thinking=False,
         )
+        # transformers 5 returns a BatchEncoding (a mapping) where 4.x returned the id list.
+        if isinstance(ids, Mapping):
+            ids = ids["input_ids"]
         return len(ids)
 
     return count

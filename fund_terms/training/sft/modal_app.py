@@ -73,11 +73,17 @@ if not config_path.is_file():
     raise SystemExit(f"missing {config_path}")
 config = json.loads(config_path.read_text(encoding="utf-8"))
 index = root / "model.safetensors.index.json"
-if not index.exists():
-    raise SystemExit(f"missing {index}")
-weight_map = json.loads(index.read_text(encoding="utf-8")).get("weight_map") or {}
-if not weight_map:
-    raise SystemExit(f"{index} lists no tensors")
+single = root / "model.safetensors"
+# A small export is one unsharded file with no index (found in the local tiny-model smoke run); a release-size
+# export is sharded and carries the index. Accept both; the single file's tensor names come from its own header.
+if index.exists():
+    weight_map = json.loads(index.read_text(encoding="utf-8")).get("weight_map") or {}
+    if not weight_map:
+        raise SystemExit(f"{index} lists no tensors")
+elif single.is_file():
+    weight_map = None
+else:
+    raise SystemExit(f"missing {index} and {single}")
 
 
 def shard_tensor_names(path):
@@ -95,6 +101,11 @@ def shard_tensor_names(path):
     names.discard("__metadata__")
     return names
 
+
+if weight_map is None:
+    weight_map = {name: single.name for name in shard_tensor_names(single)}
+    if not weight_map:
+        raise SystemExit(f"{single} holds no tensors")
 
 shard_tensors = {}
 for shard in sorted(set(weight_map.values())):

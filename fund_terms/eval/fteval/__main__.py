@@ -57,6 +57,11 @@ def clean_row(case, prediction, model, seed):
     return {"model":model,"case_id":case["id"],"seed":seed,"country":case["country"],"slice":case["slice"],"version_label":case["version_label"],"gold":len(gf),"pred":len(pred),"matched_strict":len(matches["strict"]),"matched_lenient":len(matches["lenient"]),"gold_overall":gold["overall"],"overall":overall,"parsed":overall is not None,"invalid_findings":invalid,"error":prediction.get("raw") is None,"provision_occurrences":len(ids),"provision_exists":sum("["+i+"]" in prompt for i in ids),"gold_type_conflict":gt["conflict"],"gold_type_insufficient_information":gt["insufficient_information"],"matched_type_conflict":mt["conflict"],"matched_type_insufficient_information":mt["insufficient_information"],"edit_ratios":ratios,"finish_reason":prediction.get("finish_reason"),"truncated":prediction.get("finish_reason")=="length","reasoning_chars":prediction.get("reasoning_chars"),"raw":prediction.get("raw"),"usage":prediction.get("usage"),"latency_s":prediction.get("latency_s"),"gold_findings":gf,"pred_findings":pred}
 
 
+# SFT trains the answer straight after an empty <think></think>, and the RL collector serves with thinking off. With
+# vLLM's default the Nemotron template opens "<think>\n" instead, so a model would be scored in a mode it was never
+# trained in (found in the local smoke run). An eval config can still set sampling.chat_template_kwargs to override.
+THINKING_OFF={"enable_thinking":False}
+
 def prediction_for(model, case, seed, models_path, sampling):
     spec=model
     if spec["backend"]=="mock":
@@ -78,7 +83,7 @@ def prediction_for(model, case, seed, models_path, sampling):
     started=time.monotonic(); error=None
     for attempt in range(4):
         try:
-            response=httpx.post(base.rstrip("/")+"/chat/completions",json={"model":spec.get("served_model",spec.get("model","")),"messages":[case["messages"][0]],**sampling,"seed":seed},headers=headers,timeout=1800)
+            response=httpx.post(base.rstrip("/")+"/chat/completions",json={"model":spec.get("served_model",spec.get("model","")),"messages":[case["messages"][0]],"chat_template_kwargs":dict(THINKING_OFF),**sampling,"seed":seed},headers=headers,timeout=1800)
             if response.status_code>=500: raise RuntimeError("HTTP "+str(response.status_code))
             response.raise_for_status(); data=response.json()
             choice=data["choices"][0]; message=choice.get("message") or {}
