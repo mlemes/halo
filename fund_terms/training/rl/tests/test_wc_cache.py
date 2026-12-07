@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -108,3 +109,52 @@ def test_policy_count_and_active_confirmation():
         wc.check_policy_config(FILLED, 3)  # no operator confirmation of the server side
     with pytest.raises(SystemExit, match="confirmed active"):
         wc.check_policy_config(FILLED, 3, active_policies=1)
+
+
+# ------------------------------------------------------------------ round 3 (M4, M5)
+
+
+def test_assemble_emits_the_per_completion_lists_aligned_with_the_completions(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    full = row("a", ["w", "x"])
+    cache = {}
+    wc.absorb(path, [row("a", ["w"], [1.0], flags=[["f1"]])], cache, CFG)
+    wc.absorb(path, [row("a", ["x"], [0.0], flags=[[]])], cache, CFG)
+    (done,) = wc.assemble([full], cache, CFG)
+    assert done["flags"] == [["f1"], []] and done["rewards"] == [1.0, 0.0]
+
+
+def test_assemble_drops_a_list_not_every_completion_has():
+    cfg = CFG
+    full = row("a", ["w", "x"])
+    cache = {}
+    wc.absorb("/dev/null", [row("a", ["w"], [1.0], flags=[["f1"]])], cache, cfg)
+    wc.absorb("/dev/null", [row("a", ["x"], [0.0])], cache, cfg)
+    (done,) = wc.assemble([full], cache, cfg)
+    assert "flags" not in done
+
+
+def test_cache_lines_carry_a_format_version(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    wc.absorb(path, [row("a", ["w"], [1.0])], {}, CFG)
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[0])["v"] == wc.CACHE_FORMAT
+
+
+def test_round_two_cache_format_is_refused_with_a_clear_message(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    path.write_text(json.dumps({"key": "k", "row": {"rewards": [1.0]}}) + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="older cache format"):
+        wc.load_cache(path)
+
+
+def test_unversioned_current_lines_are_migrated(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    path.write_text(json.dumps({"key": "k", "reward": 0.5, "extra": {"flags": [1]}}) + "\n", encoding="utf-8")
+    assert wc.load_cache(path) == {"k": {"reward": 0.5, "extra": {"flags": [1]}}}
+
+
+def test_a_future_cache_version_is_refused(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    path.write_text(json.dumps({"v": 99, "key": "k", "reward": 0.5}) + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="version 99"):
+        wc.load_cache(path)

@@ -19,6 +19,7 @@ import yaml
 import _paths  # noqa: F401
 from transcripts import final_text
 
+CACHE_FORMAT = 2  # 1 was the round-2 ``{key, row}`` lines; 2 is ``{v, key, reward, extra}``
 PLACEHOLDER_MARKERS = ("PLACEHOLDER", "POLICY_ID_", "ENVIRONMENT_ID")
 _ROW_FIELDS = frozenset({"prompt", "completions", "rewards", "case_id", "tools"})
 
@@ -47,6 +48,13 @@ def load_cache(path) -> dict[str, dict]:
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 entry = json.loads(line)
+                if "row" in entry or "reward" not in entry:
+                    raise SystemExit(
+                        f"{path}: an older cache format (lines with a `row`, not a `reward`); its scores cannot be "
+                        f"migrated, so move the file aside and rerun the score step to price those completions again"
+                    )
+                if entry.get("v", CACHE_FORMAT) != CACHE_FORMAT:
+                    raise SystemExit(f"{path}: cache format version {entry['v']}, this code reads {CACHE_FORMAT}")
                 cache[entry["key"]] = {"reward": entry["reward"], "extra": entry.get("extra") or {}}
     return cache
 
@@ -90,20 +98,23 @@ def absorb(path, scored_rows: list[dict], cache: dict[str, dict], config_text: s
                     continue
                 entry = {"reward": reward, "extra": {name: value[index] for name, value in lists.items()}}
                 cache[key] = entry
-                handle.write(json.dumps({"key": key, **entry}, ensure_ascii=False) + "\n")
+                handle.write(json.dumps({"v": CACHE_FORMAT, "key": key, **entry}, ensure_ascii=False) + "\n")
                 added += 1
     return added
 
 
 def assemble(rows: list[dict], cache: dict[str, dict], config_text: str) -> list[dict]:
     """Rows in input order with the full completion list and its rewards; a row with any completion still
-    unpriced is left out (merge then drops it as missing_wc or incomplete_wc)."""
+    unpriced is left out (merge then drops it as missing_wc or incomplete_wc). Every per-completion list the scorer
+    wrote beside ``rewards`` and that all the row's completions have is emitted aligned with the completions."""
     out = []
     for row in rows:
         completions = row.get("completions") or []
         entries = [cache.get(completion_key(row.get("prompt"), completion, config_text)) for completion in completions]
         if completions and all(entries):
-            out.append({**row, "rewards": [entry["reward"] for entry in entries]})
+            names = set.intersection(*(set(entry["extra"]) for entry in entries))
+            aligned = {name: [entry["extra"][name] for entry in entries] for name in sorted(names)}
+            out.append({**row, **aligned, "rewards": [entry["reward"] for entry in entries]})
     return out
 
 

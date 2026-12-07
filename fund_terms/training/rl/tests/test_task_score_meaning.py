@@ -91,8 +91,8 @@ def test_reintroducing_the_gold_current_span_does_not_score():
 
 def test_question_about_the_gold_missing_item_scores():
     assert score([missing("Who is the custodian of the fund?")], [GOLD_MISSING], "insufficient_information") == 1.0
-    named = missing("Please clarify the point under r-2.")
-    assert score([named], [GOLD_MISSING], "insufficient_information") == 1.0
+    named = missing("Please clarify the point under r-2.")  # round 3 (H3): naming the provision alone is not asking
+    assert score([named], [GOLD_MISSING], "insufficient_information") == 0.0
 
 
 @pytest.mark.parametrize("question", ["What is the weather today?", "q?", "Please clarify the redemption schedule."])

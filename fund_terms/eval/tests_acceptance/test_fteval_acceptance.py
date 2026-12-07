@@ -380,9 +380,8 @@ def _partner(rep, model, name):
     raise AssertionError("%s not in partner: %r" % (name, p))
 
 
-@pytest.mark.parametrize("mode", ["reward", "policy", "first"])
-def test_whitecircle_scores(tmp_path, mode):
-    proc, out, _, _ = H.run_eval(tmp_path, {"m": H.perfect_rows(CASES)}, eval_extra=_wc(mode))
+def test_whitecircle_scores(tmp_path):
+    proc, out, _, _ = H.run_eval(tmp_path, {"m": H.perfect_rows(CASES)}, eval_extra=_wc("reward"))
     ok(proc)
     rep = H.report(out)
     assert _partner(rep, "m", "whitecircle_policy_score") == approx(0.5)
@@ -393,7 +392,7 @@ def test_whitecircle_scores(tmp_path, mode):
     for c in CASES:
         r = by["%s:0" % c["id"]]
         assert r["prompt"] == c["messages"][0]["content"]
-        assert r["answer"] == H.gold_raw(c)
+        assert r["completions"] == [H.gold_raw(c)]
 
 
 def test_whitecircle_failure_is_recorded_not_fatal(tmp_path):

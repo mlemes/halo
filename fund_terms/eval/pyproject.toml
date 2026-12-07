@@ -11,3 +11,6 @@ dependencies = ["PyYAML>=6", "httpx>=0.24"]
 
 [tool.setuptools.packages.find]
 include = ["fteval*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

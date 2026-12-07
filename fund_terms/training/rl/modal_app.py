@@ -43,6 +43,9 @@ VOLUME_MOUNT = "/vol"
 MODEL_DIR = f"{VOLUME_MOUNT}/checkpoints/v2-export"
 DATA_DIR = f"{VOLUME_MOUNT}/rl"
 CASES_FILE = f"{DATA_DIR}/cases/train.jsonl"
+# The dataset release's own SHA256SUMS (copied from the pinned Hub snapshot, as sft/prepare_data.py verifies it); the
+# merge takes its expected train digest from it, not from the file being uploaded or a value typed on the command line.
+RELEASE_SUMS = f"{DATA_DIR}/cases/SHA256SUMS"
 
 SERVED_NAME = "v2-export"
 BASE_URL = "http://127.0.0.1:8000/v1"
@@ -228,14 +231,19 @@ def score(
     `max_prompt_length`, so one number rules the drop and the training; the same holds for `max_completion_length`.
     Lengths are Halo's own (`build_groups.halo_measurer`). `active_policies` is the operator's count of policies
     active in the White Circle environment (the scorer applies no policy filter), and `cases_sha256` pins the train
-    case file the splits are read from.
+    case file the splits are read from. The merge takes the expected train digest from the release's SHA256SUMS on the Volume
+    and recomputes the export's digest against the rollout manifest; it returns the published generation directory.
     """
     import yaml
 
     sys.path.insert(0, RL_DIR)
     import wc_cache
+    import build_groups
     from build_groups import read_jsonl
 
+    pinned = build_groups.release_digest(RELEASE_SUMS)
+    if pinned != cases_sha256.lower():
+        raise SystemExit(f"--cases-sha256 {cases_sha256} is not the release SHA256SUMS' train.jsonl entry {pinned}")
     wc_config = Path(f"{RL_DIR}/config/score_wc.yaml")
     config_text = wc_config.read_text(encoding="utf-8")
     wc_cache.check_policy_config(config_text, expected_policies, active_policies)
@@ -320,13 +328,25 @@ def score(
             str(cap),
             "--max-completion-tokens",
             str(completion_cap),
-            "--cases-sha256",
-            cases_sha256,
+            "--release-sums",
+            RELEASE_SUMS,
+            "--export-dir",
+            MODEL_DIR,
         ],
         cwd=RL_DIR,
     )
     volume.commit()
-    return out_dir
+    # One generation for both arms: the caller passes this directory on, so a later merge cannot slip in between.
+    return str(build_groups.resolve_generation(out_dir)[0])
+
+
+@app.function(image=halo_cpu_image, volumes={VOLUME_MOUNT: volume}, timeout=600)
+def groups_generation(groups_root: str) -> str:
+    """The generation directory ``<groups_root>/CURRENT`` names, resolved once for every arm that follows."""
+    sys.path.insert(0, RL_DIR)
+    import build_groups
+
+    return str(build_groups.resolve_generation(groups_root)[0])
 
 
 
@@ -349,14 +369,17 @@ def pilot_spec(spec: dict) -> dict:
     volumes={VOLUME_MOUNT: volume},
     timeout=24 * 3600,
 )
-def train(arm: str, data_dir: str = DATA_DIR, tag: str = "", pilot: bool = False) -> str:
+def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot: bool = False, generation: str = "") -> str:
     """One offline-GRPO run for arm 'a' (task score) or 'b' (task score x White Circle pass fraction).
 
-    Refuses to start when the arm could train on no unequal-reward group once Halo has held out `test_size` of the
-    groups and trimmed the rows to equal batches across the 8 DP ranks (`arm_guard.py`, worst case), or when the
-    config's `max_prompt_length` / `max_completion_length` is not the cap the merge counted against (Halo would
-    truncate silently). After the run it compares the newest checkpoint with the V2 export and fails when no
-    parameter changed (`param_check.py`), which makes the pilot's parameter-change check automatic.
+    ``groups`` is a generation directory (what the score step returned) or the groups root, whose ``CURRENT`` pointer
+    is resolved once here; ``generation`` pins an id and refuses any other. The run's config copy names the
+    resolved arm file and the run records the generation, so both arms can be shown to have trained on one.
+    Refuses to start when the report is not from a verified merge (`verified` must be true), when the group report's export digest is not the digest of the export on the Volume, when the
+    arm could train on no unequal-reward group once Halo has held out `test_size` of the groups and trimmed the rows
+    to equal batches across the 8 DP ranks (`arm_guard.py`), or when the config's `max_prompt_length` /
+    `max_completion_length` is not the cap the merge counted against (Halo would truncate silently). After the run it
+    compares the newest checkpoint with the V2 export and fails when no parameter changed (`param_check.py`).
     """
     if arm not in ("a", "b"):
         raise ValueError(f"arm must be 'a' or 'b', got {arm!r}")
@@ -364,14 +387,24 @@ def train(arm: str, data_dir: str = DATA_DIR, tag: str = "", pilot: bool = False
 
     sys.path.insert(0, RL_DIR)
     import arm_guard
+    import build_groups
+    import collect_rollouts
     import param_check
+    import train_attempt
 
+    data_dir, resolved = build_groups.resolve_generation(groups)
+    if generation and generation != resolved:
+        raise SystemExit(f"{groups} resolves to generation {resolved}, not the requested {generation}")
     config = f"{RL_DIR}/config/grpo_arm_{arm}.yaml"
     spec = yaml.safe_load(Path(config).read_text(encoding="utf-8"))
-    report_path = Path(data_dir) / "report.json"
-    if not report_path.exists():
-        report_path = Path(DATA_DIR) / "groups" / (tag or "v2") / "report.json"
-    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report = json.loads((data_dir / "report.json").read_text(encoding="utf-8"))
+    train_attempt.require_verified(report)
+    if report.get("generation") != resolved:
+        raise SystemExit(f"{data_dir}/report.json is generation {report.get('generation')}, not {resolved}")
+    try:
+        collect_rollouts.check_export(report.get("export_digest"), MODEL_DIR)
+    except collect_rollouts.ManifestMismatch as error:
+        raise SystemExit(f"the groups were not built from the export on the Volume: {error}") from error
     lengths = report.get("lengths")
     if not lengths or lengths.get("cap") != spec["max_prompt_length"]:
         raise SystemExit(
@@ -383,26 +416,25 @@ def train(arm: str, data_dir: str = DATA_DIR, tag: str = "", pilot: bool = False
             f"max_completion_length {spec['max_completion_length']} was not the cap the groups were counted against "
             f"({lengths.get('completion_cap')}); rerun the score step"
         )
-    output_dir = f"{DATA_DIR}/runs/grpo-arm-{arm}"
-    if data_dir != DATA_DIR or tag or pilot:
-        # A pilot or a tagged run rewrites only the per-arm lines of the checked-in config (dataset, output_dir,
-        # run_name) and writes the copy outside the repository tree, so the arm configs on disk stay the record
-        # of the final runs. A pilot is 8 groups = one optimizer step: the 10 warmup steps of the real run would
-        # keep it at learning rate 0, so the pilot copy has none.
-        suffix = f"-{tag}" if tag else ""
-        spec["dataset"] = [f"{data_dir}/arm_{arm}.jsonl"]
-        spec["output_dir"] = f"{output_dir}{suffix}"
-        spec["run_name"] = f"grpo-arm-{arm}{suffix}"
-        if pilot:
-            spec = pilot_spec(spec)
-        output_dir = spec["output_dir"]
-        config = f"/tmp/grpo_arm_{arm}{suffix}.yaml"
-        Path(config).write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
-    # After the pilot copy is written, so the guard sees the split the run really uses (the pilot holds none out).
+    # The run reads this generation's arm file, through a config copy outside the repository tree: the checked-in arm
+    # configs stay the record of the final runs, and only `dataset`, `output_dir` and `run_name` differ.
+    suffix = f"-{tag}" if tag else ""
+    spec["dataset"] = [str(data_dir / f"arm_{arm}.jsonl")]
+    spec["run_name"] = f"grpo-arm-{arm}{suffix}"
+    if pilot:
+        spec = pilot_spec(spec)
+    # The guard runs on the split the run really uses (the pilot holds none out) and before anything is written.
     outlook = arm_guard.check_arm_can_learn(
         report, arm, test_size=spec.get("test_size"), dp=TRAIN_GPUS, batch_size=spec.get("per_device_train_batch_size", 1)
     )
-    print(f"arm {arm}: worst-case training outlook {outlook}", flush=True)
+    print(f"arm {arm}: generation {resolved}; worst-case training outlook {outlook}", flush=True)
+    # A fresh directory for this attempt: a retry never inherits an earlier attempt's checkpoints, and
+    # generation.json (written once the guard has passed, beside Halo's output_dir <attempt>/out, which must stay empty: Halo aborts on a non-empty one) names this attempt's generation and, after the run, checkpoint.
+    attempt = train_attempt.new_attempt_dir(f"{DATA_DIR}/runs/grpo-arm-{arm}{suffix}")
+    spec["output_dir"] = output_dir = str(train_attempt.output_dir(attempt))
+    config = f"/tmp/grpo_arm_{arm}{suffix}-{attempt.name}.yaml"
+    Path(config).write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
+    train_attempt.write_generation(attempt, generation=resolved, groups=str(data_dir), export_digest=report["export_digest"])
     _run(
         [
             "torchrun",
@@ -416,7 +448,9 @@ def train(arm: str, data_dir: str = DATA_DIR, tag: str = "", pilot: bool = False
     checkpoint = param_check.latest_checkpoint(output_dir)
     if checkpoint is None:
         raise SystemExit(f"no safetensors checkpoint under {output_dir}: the parameter-change check cannot run")
+    train_attempt.bind_checkpoint(attempt, checkpoint)
     print(json.dumps(param_check.require_change(MODEL_DIR, checkpoint, label=f"arm {arm} vs the V2 export")), flush=True)
+    volume.commit()
     return output_dir
 
 
@@ -434,15 +468,24 @@ def main(
     revision: str = "",
     cases_sha256: str = "",
     active_policies: int = -1,
+    generation: str = "",
+    rollouts_tag: str = "",
 ) -> None:
     """Run a step, or every step in order, on the `ft-rl` Volume.
 
-    `--pilot` uses the 8-case, group-size-4 shakedown: 8 train cases, 4 completions each, and a `pilot` tag on every
+    `--tag` names everything a step writes (unscored rows, White Circle scores and cache, groups, run directories);
+    `--rollouts-tag` names the rollouts file the steps read (`rollouts/<rollouts-tag>.jsonl`), by default the same as
+    `--tag`. A per-policy scoring pass uses one `--tag` per policy and one `--rollouts-tag` for the shared rollouts.
+
+    `--arm both` trains a then b from one resolved generation; `--generation <id>` pins it when an arm is
+    trained alone. `--pilot` uses the 8-case, group-size-4 shakedown: 8 train cases, 4 completions each, and a `pilot` tag on every
     artifact so nothing a full run needs is overwritten. The case file has to be on the Volume first; the pilot samples
     its 8 cases from it with `--seed` through `collect_rollouts.py`.
     """
     if step not in ("rollouts", "score", "train", "all"):
         raise SystemExit(f"--step must be rollouts, score, train or all, got {step!r}")
+    if arm not in ("a", "b", "both"):
+        raise SystemExit(f"--arm must be a, b or both, got {arm!r}")
     if pilot:
         n = n_cases or PILOT_CASES
         group = group_size or PILOT_GROUP_SIZE
@@ -461,18 +504,18 @@ def main(
             "applies no policy filter, so the policy list in score_wc.yaml does not decide it)"
         )
     run_tag = tag or ("pilot" if pilot else "v2")
-    rollouts_path = f"{DATA_DIR}/rollouts/{run_tag}.jsonl"
+    rollouts_path = f"{DATA_DIR}/rollouts/{rollouts_tag or run_tag}.jsonl"
 
     if step in ("rollouts", "all"):
         print(rollouts.remote(cases, rollouts_path, n, group, seed, revision, cases_sha256))
     if step in ("score", "all"):
-        groups_dir = score.remote(cases, rollouts_path, run_tag, cases_sha256, active_policies, policies, group)
-        print(groups_dir)
-        if step == "all":
-            for one in ("a", "b"):
-                print(train.remote(one, groups_dir, run_tag, pilot))
+        generation_dir = score.remote(cases, rollouts_path, run_tag, cases_sha256, active_policies, policies, group)
+        print(generation_dir)
     elif step == "train":
-        print(train.remote(arm, f"{DATA_DIR}/groups/{run_tag}", run_tag, pilot))
+        generation_dir = groups_generation.remote(f"{DATA_DIR}/groups/{run_tag}")  # resolved once for every arm
+    if step in ("train", "all"):
+        for one in ("a", "b") if step == "all" or arm == "both" else (arm,):
+            print(train.remote(one, generation_dir, run_tag, pilot, generation))
 
 
 if __name__ == "__main__":

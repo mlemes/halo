@@ -118,16 +118,57 @@ def file_sha256(path) -> str:
 
 def export_digest(path) -> str:
     """An identity of a model directory, so a revision string is tied to the files actually served: the relative
-    path and size of every file, plus the content of every file up to 16 MiB (config, tokenizer, index). A weight
-    shard is identified by its name and size; the immutable ``--revision`` covers its bytes."""
+    path, size and streamed sha256 of every file, weight shards and tokenizer files included (a hub download cache,
+    ``.cache``, is not part of the export). An index (``model.safetensors.index.json``) that names a shard the
+    directory lacks is refused."""
     root = Path(path)
+    for index in sorted(root.glob("*.safetensors.index.json")):
+        weight_map = json.loads(index.read_text(encoding="utf-8")).get("weight_map") or {}
+        for shard in sorted(set(weight_map.values())):
+            if not (root / shard).is_file():
+                raise FileNotFoundError(f"{index.name} names {shard}, which {root} does not contain")
     digest = hashlib.sha256()
-    for file in sorted(item for item in root.rglob("*") if item.is_file()):
-        size = file.stat().st_size
-        digest.update(f"{file.relative_to(root)}\0{size}\0".encode())
-        if size <= 16 * 1024 * 1024:
-            digest.update(file_sha256(file).encode())
+    for file in sorted(item for item in root.rglob("*") if item.is_file() and ".cache" not in item.relative_to(root).parts):
+        digest.update(f"{file.relative_to(root)}\0{file.stat().st_size}\0{file_sha256(file)}\0".encode())
     return digest.hexdigest()
+
+
+def check_export(recorded, path) -> None:
+    """Refuse a directory whose digest is not the one a manifest or group report recorded."""
+    if not recorded:
+        raise ManifestMismatch("the records carry no export digest: collect with --model-dir to bind the export")
+    actual = export_digest(path)
+    if actual != recorded:
+        raise ManifestMismatch(f"export digest of {path} is {actual}, not the recorded {recorded}")
+
+
+def rollouts_digest(path) -> str:
+    """The digest of what a rollouts file says: every row's case, history and completions, ordered by case ID, so
+    file order and extra keys do not matter but an edited completion does."""
+    rows = sorted(
+        (
+            json.dumps(
+                {"case_id": row.get("case_id"), "prompt": row.get("prompt"), "completions": row.get("completions")},
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+            for row in read_jsonl(path)
+        )
+    )
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update(hashlib.sha256(row.encode("utf-8")).digest())
+    return digest.hexdigest()
+
+
+# Written after the rows are, so a resume's check ignores them.
+MUTABLE_MANIFEST_KEYS = ("rollouts_sha256", "rollouts_rows")
+
+
+def _record_rollouts(manifest_path: Path, manifest: dict, out_path: Path) -> None:
+    """Record the content digest of the rollouts file beside the settings the manifest is bound to."""
+    manifest = {**manifest, "rollouts_sha256": rollouts_digest(out_path), "rollouts_rows": len(read_jsonl(out_path))}
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def _packet_sha256(case: dict) -> str:
@@ -160,9 +201,33 @@ def _check_manifest(path: Path, manifest: dict, out_exists: bool) -> None:
             raise ManifestMismatch(f"{path}: it does not exist, so the output cannot belong to this run")
         return
     recorded = json.loads(path.read_text(encoding="utf-8"))
-    differing = sorted(key for key in set(recorded) | set(manifest) if recorded.get(key) != manifest.get(key))
+    differing = sorted(
+        key
+        for key in set(recorded) | set(manifest)
+        if key not in MUTABLE_MANIFEST_KEYS and recorded.get(key) != manifest.get(key)
+    )
     if differing:
         raise ManifestMismatch(f"{path}: resume differs from the collected run in {', '.join(differing)}")
+
+
+def _verify_existing_rows(manifest_path: Path, out_path: Path) -> None:
+    """Before a resume appends to ``out_path`` (and the run's end rewrites ``rollouts_sha256``), check the rows already
+    there against the digest the last finished run recorded: an edited or truncated file is refused, not blessed.
+    The recorded digest is then dropped while the run is in progress, so a process killed mid-run (rows past the
+    digest) leaves a manifest without one; the rows of an interrupted run cannot be verified, and the next run's end
+    records their digest."""
+    recorded = json.loads(manifest_path.read_text(encoding="utf-8"))
+    digest = recorded.get("rollouts_sha256")
+    if digest and out_path.exists():
+        now = rollouts_digest(out_path)
+        if now != digest:
+            raise ManifestMismatch(
+                f"{out_path}: its rows hash to {now}, not the manifest's rollouts_sha256 {digest}: edited since the "
+                "last run; restore the file or collect into a new output"
+            )
+    if any(key in recorded for key in MUTABLE_MANIFEST_KEYS):
+        pending = {key: value for key, value in recorded.items() if key not in MUTABLE_MANIFEST_KEYS}
+        manifest_path.write_text(json.dumps(pending, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def collect_case(
@@ -288,6 +353,8 @@ def run(
     _check_manifest(manifest_path, manifest, out_path.exists())
     if not manifest_path.exists():
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    else:
+        _verify_existing_rows(manifest_path, out_path)
     done = {row.get("case_id") for row in read_jsonl(out_path)} if out_path.exists() else set()
     done_before = sum(1 for case in selected if case.get("id") in done)
     errors_path = Path(f"{out_path}.errors.jsonl")
@@ -327,6 +394,8 @@ def run(
             errors.close()
         if own_client:
             client.close()
+        if out_path.exists():
+            _record_rollouts(manifest_path, manifest, out_path)
     return {"selected": len(selected), "done_before": done_before, "written": written, "failed": failed}
 
 

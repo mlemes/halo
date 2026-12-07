@@ -35,7 +35,8 @@ def pipeline(tmp_path, mock_server, cases_path):
     rows[0]["rewards"] = rows[0]["rewards"][:3]
     write_jsonl(wc, rows)
     cli("merge", "--rollouts", out, "--cases", cases_path, "--wc-scored", wc, "--out-dir", d,
-        "--cases-sha256", file_sha256(cases_path))
+        "--cases-sha256", file_sha256(cases_path), "--allow-unverified")
+    d = bg.resolve_generation(d)[0]
     return dict(d=d, rollouts=read_jsonl(out), missing=missing, incomplete=incomplete, server=mock_server)
 
 

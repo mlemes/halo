@@ -301,10 +301,18 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
     saved_dir = out_dir / SAVED_DATASET_DIR
     report_path = pathlib.Path(report_path) if report_path else out_dir / "length_report.json"
     out_dir.mkdir(parents=True, exist_ok=True)
-    # The second pass writes each split beside the file it reads it from, so writing over the source would truncate it.
-    if any(_same_file(out_dir / f"{split}.jsonl", directory / f"{split}.jsonl")
-           for split in SPLITS if (out_dir / f"{split}.jsonl").exists()):
-        raise ValueError(f"{out_dir} holds the source files: write the kept rows to another directory")
+    # Every destination is opened for writing (truncating it), so none may be any protected source, not just the one
+    # of its own name (a hard link to the other split is a different path and the same inode), nor another destination.
+    # Resolved paths are compared whether or not the files exist: a dangling symlink still writes to its target.
+    destinations = [out_dir / f"{split}.jsonl" for split in SPLITS]
+    protected = [directory / name for name in (*(f"{split}.jsonl" for split in SPLITS), "test.jsonl", "SHA256SUMS")]
+    for destination in destinations:
+        if any(_same_file(destination, source) for source in protected):
+            raise ValueError(f"{destination} is a source file: write the kept rows to another directory")
+    for index, first in enumerate(destinations):
+        for second in destinations[index + 1:]:
+            if _same_file(first, second):
+                raise ValueError(f"{first} and {second} are the same file: remove one before preparing")
     # The saved tree is replaced (or removed) below, so a source that lives inside it would be deleted with it.
     saved_resolved = saved_dir.resolve()
     if directory.resolve() == saved_resolved or saved_resolved in directory.resolve().parents:
@@ -313,6 +321,7 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
     _check_report_path(report_path, directory, out_dir)
 
     measured: list[dict] = []
+    longest_kept = 0
     kept: dict[str, int] = {}
     dropped: dict[str, list[dict]] = {}
     for split in SPLITS:
@@ -331,6 +340,8 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
             )
             if tokens > max_length:
                 drops.append({"id": row.get("id"), "country": row.get("country"), "tokens": tokens})
+            else:
+                longest_kept = max(longest_kept, tokens)
         kept[split] = len(lengths) - len(drops)
         dropped[split] = drops
         if kept[split] == 0:
@@ -360,6 +371,8 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
         "max_length": max_length,
         "kept": kept,
         "dropped": dropped,
+        # Every kept row goes to Halo; this is the width the trial must hold even when longer rows were dropped.
+        "longest_kept": longest_kept,
         "report": length_report(measured),
         "tokenizer": tokenizer_name,
         "preparation_id": preparation_id,

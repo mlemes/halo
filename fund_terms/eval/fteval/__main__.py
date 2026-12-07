@@ -1,6 +1,8 @@
 import argparse
 import hashlib
+import itertools
 import json
+import math
 import os
 import pathlib
 import re
@@ -71,6 +73,8 @@ def effective_settings(spec, sampling):
     """What a generation request is made with, defaults included: the value persisted beside each prediction and
     compared on resume, so a cached answer is never reused under other settings."""
     sampling=dict(sampling or {})
+    # The request seed is the case seed (it follows sampling in the body), so a sampling.seed never reaches the server.
+    sampling.pop("seed",None)
     kwargs=dict(THINKING_OFF)
     if "chat_template_kwargs" in sampling: kwargs=sampling.pop("chat_template_kwargs")
     if "chat_template_kwargs" in spec: kwargs=spec["chat_template_kwargs"]
@@ -79,14 +83,200 @@ def effective_settings(spec, sampling):
     elif kwargs==THINKING_OFF: mode="thinking_off"
     elif kwargs.get("enable_thinking") is True: mode="thinking_on"
     else: mode="custom"
-    return _canonical({"served_model":spec.get("served_model",spec.get("model","")),"thinking_mode":mode,"chat_template_kwargs":kwargs,"sampling":sampling})
+    # Which weights answered: a new adapter (or base) revision under the same alias must not reuse old answers.
+    identity={k:spec.get(k) for k in ("hf_repo","revision","adapter_repo","adapter_revision")}
+    return _canonical({"served_model":spec.get("served_model",spec.get("model","")),"model":identity,"thinking_mode":mode,"chat_template_kwargs":kwargs,"sampling":sampling})
 
-def settings_mismatch(record, expected):
-    """None when a cached prediction was made with ``expected`` settings, else why not."""
-    have=record.get("settings")
-    if have is None: return "no generation settings recorded (made before settings were persisted)"
-    if _canonical(have)!=expected: return f"made with {json.dumps(have,sort_keys=True)}, now {json.dumps(expected,sort_keys=True)}"
+def prediction_digest(record):
+    """What a score is made from: the answer and how it was generated. A score row carries it, so a prediction
+    regenerated without its rescore (a killed run) is never paired with the old score."""
+    return hashlib.sha256(json.dumps({k:record.get(k) for k in ("raw","error","finish_reason","settings")},sort_keys=True,ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+# --- run identity -----------------------------------------------------------------------------------------------------
+# An --out directory binds to one run identity: the bound config, the selected cases (id -> prompt and gold digest, in
+# order), the seeds, each judge, and, per model, its effective settings. Running into the directory again recomputes
+# it and refuses a difference before writing anything; nothing is regenerated, repaired or silently reused.
+UNBOUND_CONFIG_KEYS=("concurrency","sampling","judge","whitecircle","retention","dataset","filter","limit","seeds")
+WEIGHT_SUFFIXES=(".safetensors",".bin",".pt",".pth",".gguf")
+JUDGE_FIELDS=("edit_acceptability","question_acceptability")
+
+def sha256_json(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode("utf-8")).hexdigest()
+
+def file_sha256(path):
+    digest=hashlib.sha256()
+    with open(path,"rb") as f:
+        for block in iter(lambda:f.read(1<<24),b""): digest.update(block)
+    return digest.hexdigest()
+
+def tree_sha256(path, wanted):
+    """Streaming content hash of the files under ``path`` that ``wanted(file)`` selects (relative names included)."""
+    root=pathlib.Path(path); digest=hashlib.sha256()
+    for f in sorted(p for p in root.rglob("*") if p.is_file() and wanted(p)):
+        digest.update(f.relative_to(root).as_posix().encode()+b"\0"+file_sha256(f).encode()+b"\n")
+    return digest.hexdigest()
+
+def adapter_sha256(path):
+    """Content hash of a local adapter: its config and weight files, so replacing them in place changes it."""
+    return tree_sha256(path,lambda p:p.name=="adapter_config.json" or p.suffix in WEIGHT_SUFFIXES)
+
+TOKENIZER_FILES=("special_tokens_map.json","added_tokens.json","vocab.json","merges.txt","chat_template.jinja","chat_template.json")
+
+def model_dir_sha256(path):
+    """Content hash of a local full-model export: its config, weight files and tokenizer files (chat template included)."""
+    return tree_sha256(path,lambda p:p.suffix in WEIGHT_SUFFIXES or p.name.startswith(("config","generation_config","tokenizer")) and p.suffix in (".json",".model") or p.name in TOKENIZER_FILES or p.name.endswith(".index.json"))
+
+def chat_template_sha256(value):
+    """A chat template given as a file is identified by its content; a literal template by its text."""
+    try: path=pathlib.Path(value) if pathlib.Path(value).is_file() else None
+    except (OSError,ValueError): path=None  # a literal template too long for a path (ENAMETOOLONG) is text
+    return file_sha256(path) if path is not None else hashlib.sha256(str(value).encode("utf-8")).hexdigest()
+
+def model_identity(spec, sampling, models_path):
+    """What a model's answers were made with: effective settings, plus the content of local files they came from."""
+    identity={"backend":spec.get("backend"),"settings":effective_settings(spec,sampling)}
+    if spec.get("backend")=="mock" and spec.get("mock_predictions"):
+        path=pathlib.Path(models_path).resolve().parent/spec["mock_predictions"]
+        identity["mock_predictions_sha256"]=file_sha256(path) if path.is_file() else None
+    if spec.get("adapter_repo") and pathlib.Path(spec["adapter_repo"]).is_dir():
+        identity["adapter_sha256"]=adapter_sha256(spec["adapter_repo"])
+    if spec.get("hf_repo") and pathlib.Path(str(spec["hf_repo"])).is_dir():
+        identity["model_sha256"]=model_dir_sha256(spec["hf_repo"])
+    # How the server was started: extra vLLM args and the chat template's content change the answers.
+    if spec.get("extra_vllm_args"): identity["extra_vllm_args"]=spec["extra_vllm_args"]
+    if spec.get("chat_template"): identity["chat_template_sha256"]=chat_template_sha256(spec["chat_template"])
+    return _canonical(identity)
+
+def judge_identity(cfg, primary):
+    base=cfg.get("base_url","https://openrouter.ai/api/v1" if primary else "")
+    return _canonical({"model":cfg.get("model"),"provider":cfg.get("provider"),"base_url":str(base).rstrip("/"),"temperature":0})
+
+def judge_identities(ec):
+    judge=ec.get("judge") or {}
+    if not judge.get("enabled"): return {}
+    return {"primary":judge_identity(judge,True),**({"second":judge_identity(judge["second"],False)} if judge.get("second") else {})}
+
+def run_identity(ec, cases, seeds, judges):
+    bound={k:v for k,v in ec.items() if k not in UNBOUND_CONFIG_KEYS}
+    digests=[[c["id"],sha256_json([c["messages"][0]["content"],c["messages"][1]["content"],c.get("country"),c.get("slice"),c.get("version_label")])] for c in cases]
+    return _canonical({"config":sha256_json(bound),"case_ids":[c["id"] for c in cases],"cases":sha256_json(digests),"seeds":list(seeds),"judges":judges})
+
+def identity_changes(recorded, current, model_ids, recorded_models):
+    """What differs between a recorded run and this call. A judge or model not recorded yet is an addition."""
+    changed=[k for k in ("config","seeds") if recorded.get(k)!=current[k]]
+    if recorded.get("cases")!=current["cases"] or recorded.get("case_ids")!=current["case_ids"]: changed.append("cases")
+    changed+=[f"judge {slot}" for slot,v in current["judges"].items() if recorded.get("judges",{}).get(slot,v)!=v]
+    changed+=[f"model {name}" for name,v in model_ids.items() if recorded_models.get(name,v)!=v]
+    return changed
+
+def current_scores(root, case_ids, seeds):
+    """The score rows of this run: its case x seed set, made from the answer now on record (matching digest)."""
+    wanted={(c,s) for c in case_ids for s in seeds}
+    digests={(r["model"],r["case_id"],r["seed"]):prediction_digest(r) for r in latest(lines(root/"predictions.jsonl"))}
+    rows={(r["model"],r["case_id"],r["seed"]):r for r in latest(lines(root/"scores.jsonl"))}
+    return {k:r for k,r in rows.items() if k[1:] in wanted and k in digests and r.get("prediction_sha256")==digests[k]}
+
+def wc_input_row(row_id, prompt, raw):
+    """One row of Halo's ``score-offline-grpo`` input: ``prompt`` and ``completions`` (one answer here); ``id`` is carried through."""
+    return {"id":row_id,"prompt":prompt,"completions":[raw if raw is not None else ""]}
+
+def white_circle_command(command, input_path, output_path):
+    """Pass paths to Halo's policy-only scorer and expose the run directory to the host launcher."""
+    cmd=list(command)
+    if len(cmd)>=2 and pathlib.Path(cmd[0]).name=="whitehalo" and cmd[1]=="run" and "--" in cmd:
+        mount=str(output_path.parent.resolve())
+        split=cmd.index("--")
+        cmd[split:split]=["--mount",f"{mount}:{mount}"]
+    return cmd+["--input",str(input_path),"--output",str(output_path)]
+
+def wc_rewards(rows, wanted_ids):
+    """The reward of each wanted row in Halo's output (``rewards``: one value per completion, so exactly one here).
+    A row Halo dropped (no score for its completion) is absent, so it counts as unscored."""
+    values={}
+    for r in rows:
+        row_id=r.get("id")
+        rewards=r.get("rewards")
+        if row_id in wanted_ids and isinstance(rewards,list) and len(rewards)==1:
+            value=rewards[0]
+            if isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value):
+                if row_id in values:
+                    raise ValueError(f"White Circle returned more than one reward row for {row_id}")
+                values[row_id]=float(value)
+    return list(values.values())
+
+def wc_input_digest(records):
+    """The prediction set a White Circle input was made from: ``{(case_id, seed): prediction record}``."""
+    return sha256_json(sorted([f"{cid}:{seed}",prediction_digest(p)] for (cid,seed),p in records.items()))
+
+def wc_policy(command, cwd):
+    """What scores White Circle answers: the command and the content of the files it names (executables excepted)."""
+    files={}
+    for token in command:
+        path=pathlib.Path(cwd)/str(token)
+        if path.is_file() and not os.access(path,os.X_OK): files[str(token)]=file_sha256(path)
+    return {"command":[str(t) for t in command],"files":files}
+
+def capped_judge_requests(scores, model, prompts, cap):
+    requests=(
+        (row,pair,field,prompt)
+        for row in scores
+        if row["model"]==model
+        for pair,field,prompt in judge_requests(row,prompts[row["case_id"]])
+    )
+    return itertools.islice(requests,cap)
+
+def judge_sample(scores, model, prompts, cap):
+    return {(row["case_id"],row["seed"],pair) for row,pair,_,_ in capped_judge_requests(scores,model,prompts,cap)}
+
+def persist_judge_sample(out, names, scores, prompts, cap):
+    """Record sample membership at the same cap for every scored model, including cached models."""
+    path=out/"judge_sample.json"
+    saved={
+        model:{"max_cases":cap,"pairs":sorted(judge_sample(scores,model,prompts,cap))}
+        for model in set(names)|{r["model"] for r in scores}
+    }
+    temporary=path.with_suffix(".tmp")
+    dump(temporary,{"models":saved})
+    temporary.replace(path)
+
+def persisted_judge_sample(root, model, cap):
+    """The recorded keys when the saved selection matches the current cap."""
+    try:
+        saved=json.loads((root/"judge_sample.json").read_text(encoding="utf-8"))
+        entry=saved["models"][model]
+        if isinstance(entry,dict):
+            if entry["max_cases"]!=cap:
+                return None
+            keys=entry["pairs"]
+        else:
+            # An old entry that fills the cap contains its entire prefix even if it was selected at a higher cap.
+            if saved["max_cases"]!=cap or not isinstance(entry,list) or len(entry)!=cap:
+                return None
+            keys=entry
+        if not isinstance(keys,list) or len(keys)>cap or any(
+            not isinstance(key,list) or len(key)!=3 or not isinstance(key[0],str)
+            or type(key[1]) is not int or not isinstance(key[2],str) for key in keys
+        ):
+            return None
+        selected={tuple(key) for key in keys}
+        if len(selected)==len(keys):
+            return selected
+    except (OSError,ValueError,KeyError,TypeError):
+        pass
     return None
+
+def case_prompts_of(manifest, case_ids):
+    """Prompts of the run's cases from the dataset file the manifest names, or None when it is gone or changed."""
+    path=pathlib.Path(str(manifest.get("config",{}).get("dataset","")))
+    if not path.is_file() or file_sha256(path)!=manifest.get("dataset_sha256"): return None
+    prompts={}
+    with open(path,encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                c=json.loads(line)
+                if c["id"] in case_ids: prompts[c["id"]]=c["messages"][0]["content"]
+    return prompts if set(prompts)==set(case_ids) else None
 
 def prediction_for(model, case, seed, models_path, sampling):
     spec=model
@@ -151,92 +341,128 @@ def cohen_kappa(pairs):
     return (observed-expected)/(1-expected)
 
 
+
 def summarize(run_dir):
     root=pathlib.Path(run_dir); manifest=json.loads((root/"manifest.json").read_text(encoding="utf-8"))
-    rows=latest(lines(root/"scores.jsonl")); predrows=latest(lines(root/"predictions.jsonl"))
-    models=sorted(manifest["models"]); seeds=manifest["config"]["seeds"]
-    report={"baseline":manifest["config"].get("baseline"),"models":{},"comparisons":{},"scorecard":[]}
-    per_model={}
-    row_index={(r["model"],r["case_id"],r["seed"]):r for r in rows}
+    identity=manifest["identity"]; case_ids=identity["case_ids"]; seeds=identity["seeds"]
+    valid=current_scores(root,case_ids,seeds); predrows=latest(lines(root/"predictions.jsonl"))
+    models=sorted(manifest["model_identities"]); judges=identity["judges"]
+    cap=int((manifest.get("config",{}).get("judge") or {}).get("max_cases",200)); prompts_cache=[]
+    def sample(model):
+        """The pairs the current judge settings cover for a model, or None when they cannot be derived."""
+        if not prompts_cache: prompts_cache.append(case_prompts_of(manifest,set(case_ids)))
+        return persisted_judge_sample(root,model,cap) if prompts_cache[0] is None else judge_sample(valid.values(),model,prompts_cache[0],cap)
+    def verdicts(model, slot, path, wanted):
+        """A model's judge rows made by the recorded judge, for answers still on record (keyed per matched pair) and
+        inside the current capped sample. Returns ``(rows, complete)``: complete only when every pair of the sample has
+        a verdict without an error."""
+        if slot not in judges: return {}, True
+        jhash=sha256_json(judges[slot]); out={}
+        for r in lines(path):
+            score=valid.get((model,r.get("case_id"),r.get("seed")))
+            key=(r.get("case_id"),r.get("seed"),r.get("pair"))
+            if r.get("model")==model and r.get("judge")==jhash and score and score["prediction_sha256"]==r.get("prediction_sha256") and (wanted is None or key in wanted): out[key]=r
+        if wanted is None: return out, False
+        return out, wanted<={k for k,r in out.items() if not r.get("error") and judge_row_verdict(r) is not None}
+    report={"baseline":manifest["config"].get("baseline"),"seeds":seeds,"models":{},"comparisons":{},"scorecard":[]}
     for model in models:
-        allm={}
-        mrows=[r for r in rows if r["model"]==model]
-        for sl, subset in slice_rows(mrows).items():
-            seedvals=[calculate([r for r in subset if r["seed"]==s]) for s in seeds]
-            allm[sl]=aggregate(seedvals)
-        new_rule=[r for r in mrows if r["slice"] in ("fictional_amendment","real_amendment")]
-        new_rule_metric=aggregate([calculate([r for r in new_rule if r["seed"]==s]) for s in seeds])["finding_f1_strict"]
+        mrows=[r for k,r in valid.items() if k[0]==model]
+        complete=len(mrows)==len(case_ids)*len(seeds)
+        allm={}; new_rule_metric={}
+        if complete:
+            for sl, subset in slice_rows(mrows).items():
+                if not subset: continue  # an empty slice is unmeasured; metrics over nothing would read as perfect
+                allm[sl]=aggregate([calculate([r for r in subset if r["seed"]==s]) for s in seeds])
+            new_rule=[r for r in mrows if r["slice"] in ("fictional_amendment","real_amendment")]
+            if new_rule:  # no new-rule case selected: T10 stays unmeasured, not a perfect score over nothing
+                new_rule_metric=aggregate([calculate([r for r in new_rule if r["seed"]==s]) for s in seeds])["finding_f1_strict"]
         partner={}
-        for name in ("edit_acceptability","question_acceptability"):
-            vals=[r[name] for r in lines(root/"judge.jsonl") if r.get("model")==model and r.get(name) is not None]
-            if vals: partner[name]=statistics.mean(vals)
-        judge_errors=[r["error"] for r in lines(root/"judge.jsonl") if r.get("model")==model and r.get("error")]
+        wanted=sample(model) if judges else None
+        primary,primary_complete=verdicts(model,"primary",root/"judge.jsonl",wanted)
+        # A mean is published only when every pair of the current sample was judged; otherwise it would describe an
+        # unknown subset of them.
+        if primary_complete:
+            for name in JUDGE_FIELDS:
+                vals=[r[name] for r in primary.values() if r.get(name) is not None]
+                if vals: partner[name]=statistics.mean(vals)
+        judge_errors=[r["error"] for r in primary.values() if r.get("error")]
         if judge_errors: partner["judge_error"]="; ".join(dict.fromkeys(judge_errors))
+        elif not primary_complete and "primary" in judges: partner["judge_error"]="judge coverage incomplete: not every pair of the current sample has a verdict"
         # Also report when judge.second was added on a resumed run: the manifest keeps the first config.
-        if manifest.get("config",{}).get("judge",{}).get("second") or lines(root/"judge_second.jsonl"):
-            second_rows=[r for r in lines(root/"judge_second.jsonl") if r.get("model")==model]
-            for name in ("edit_acceptability","question_acceptability"):
-                vals=[r[name] for r in second_rows if r.get(name) is not None]
-                if vals: partner[name+"_second"]=statistics.mean(vals)
-            primary_by_key={r.get("key"):r for r in lines(root/"judge.jsonl") if r.get("model")==model}
-            second_by_key={r.get("key"):r for r in second_rows}
+        if manifest.get("config",{}).get("judge",{}).get("second") or "second" in judges or lines(root/"judge_second.jsonl"):
+            second,second_complete=verdicts(model,"second",root/"judge_second.jsonl",wanted)
+            if second_complete:
+                for name in JUDGE_FIELDS:
+                    vals=[r[name] for r in second.values() if r.get(name) is not None]
+                    if vals: partner[name+"_second"]=statistics.mean(vals)
             pairs=[]
-            for key, prow in primary_by_key.items():
-                srow=second_by_key.get(key)
+            for key, prow in primary.items():
+                srow=second.get(key)
                 if srow is None: continue
                 pv, sv=judge_row_verdict(prow),judge_row_verdict(srow)
                 if pv is not None and sv is not None: pairs.append((pv,sv))
+            unknown=wanted is None and "primary" in judges and "second" in judges
+            if unknown: pairs=[]  # which pairs the capped sample held is unknown, so no agreement can be stated
             partner["judge_agreement_n"]=len(pairs)
             partner["judge_agreement"]=sum(a==b for a,b in pairs)/len(pairs) if pairs else None
             partner["judge_kappa"]=cohen_kappa(pairs)
-            second_errors=[r["error"] for r in second_rows if r.get("error")]
+            second_errors=[r["error"] for r in second.values() if r.get("error")]
+            if unknown: second_errors=[*second_errors,"judge sample membership unknown (no dataset or saved selection for the current cap): agreement withheld"]
             if second_errors: partner["judge_second_error"]="; ".join(dict.fromkeys(second_errors))
+            elif not second_complete and "second" in judges: partner["judge_second_error"]="judge coverage incomplete: not every pair of the current sample has a verdict"
         wc=root/"whitecircle"/(model+".result.json")
-        if wc.exists(): partner.update(json.loads(wc.read_text(encoding="utf-8")))
+        if wc.exists():
+            data=json.loads(wc.read_text(encoding="utf-8"))
+            current={(r["case_id"],r["seed"]):r for r in predrows if (model,r["case_id"],r["seed"]) in valid and r["model"]==model}
+            if data.get("input_sha256")!=wc_input_digest(current) or data.get("policy_sha256")!=sha256_json(manifest.get("whitecircle_policy")):
+                data={"whitecircle_error":"saved White Circle result was not made from this run's current answers and policy; run again"}
+            else:
+                data={k:v for k,v in data.items() if k not in ("input_sha256","policy_sha256")}
+                if "whitecircle_policy_score" in data and data.get("whitecircle_scored")!=1.0:
+                    data={**{k:v for k,v in data.items() if k!="whitecircle_policy_score"},"whitecircle_error":f"White Circle scored {data.get('whitecircle_scored')} of the answers; the mean is withheld"}
+            partner.update(data)
         ret=root/"retention"/(model+".result.json")
         if ret.exists(): partner["retention"]=json.loads(ret.read_text(encoding="utf-8"))
         modes=sorted({(r.get("settings") or {}).get("thinking_mode","unrecorded") for r in predrows if r["model"]==model})
-        report["models"][model]={"slices":allm,"partner":partner,"new_rule_f1_strict":new_rule_metric,"thinking_modes":modes}; per_model[model]=mrows
-    baseline=report["baseline"]
-    if baseline not in models: baseline=models[0] if models else None
+        report["models"][model]={"slices":allm,"partner":partner,"new_rule_f1_strict":new_rule_metric,"thinking_modes":modes,"complete":complete,
+                                 "missing_rows":len(case_ids)*len(seeds)-len(mrows),"missing_seeds":[s for s in seeds if any((model,c,s) not in valid for c in case_ids)]}
+    # The partner of a comparison is a model recorded in this run (its identity is bound by the manifest).
+    baseline=report["baseline"] if report["baseline"] in models else None
     metric_comp=("finding_f1_strict","verdict_accuracy","finding_recall_strict")
-    if baseline:
-        for model in models:
-            if model==baseline: continue
-            report["comparisons"][model]={}
-            for metric in metric_comp:
-                br, mr=per_model[baseline],per_model[model]
-                common=sorted({r["case_id"] for r in br}&{r["case_id"] for r in mr})
-                deltas=[]
-                for cid in common:
-                    def case_value(data):
-                        sr=[]
-                        for seed in seeds:
-                            rr=[row_index[(data[0]["model"],cid,seed)]] if data and (data[0]["model"],cid,seed) in row_index else []
-                            if metric in ("finding_f1_strict", "finding_recall_strict") and rr and not all(r["parsed"] for r in rr):
-                                sr.append(0.0)
-                            else:
-                                sr.append(calculate(rr)[metric] if rr else 0.0)
-                        return statistics.mean(sr)
-                    deltas.append(case_value(mr)-case_value(br))
-                cfg=manifest["config"].get("bootstrap",{})
-                report["comparisons"][model][metric]={"delta":statistics.mean(deltas) if deltas else 0.0,"ci95":bootstrap(deltas,cfg.get("samples",1000),cfg.get("seed",1234))}
+    def case_value(model, cid, metric):
+        values=[]
+        for seed in seeds:
+            row=valid[(model,cid,seed)]
+            values.append(0.0 if metric in ("finding_f1_strict","finding_recall_strict") and not row["parsed"] else calculate([row])[metric])
+        return statistics.mean(values)
+    for model in models if baseline else []:
+        if model==baseline: continue
+        # Paired deltas only over the identical case x seed set: both sides complete, or the comparison is withheld.
+        if not (report["models"][model]["complete"] and report["models"][baseline]["complete"]):
+            report["comparisons"][model]={"withheld":{"baseline_missing_rows":report["models"][baseline]["missing_rows"],"missing_rows":report["models"][model]["missing_rows"]}}
+            continue
+        report["comparisons"][model]={}
+        for metric in metric_comp:
+            deltas=[case_value(model,cid,metric)-case_value(baseline,cid,metric) for cid in sorted(case_ids)]
+            cfg=manifest["config"].get("bootstrap",{})
+            report["comparisons"][model][metric]={"delta":statistics.mean(deltas) if deltas else 0.0,"ci95":bootstrap(deltas,cfg.get("samples",1000),cfg.get("seed",1234))}
     specs=[("T1","finding_f1_strict","paired CI lower > 0"),("T2","finding_recall_strict","delta >= 0"),("T3","finding_precision_strict","mean >= baseline"),("T4","recall_insufficient_strict","N/A"),("T5","verdict_macro_f1","mean > baseline"),("T6","verdict_calibration","not measured"),("T7","finding_f1_lenient","N/A"),("T8","edit_acceptability","N/A"),("T9","question_acceptability","N/A"),("T10","finding_f1_strict","new-rule slices"),("G1","citation_existence",">= 0.99"),("G2","citation_support","not measured"),("G3","whitecircle_policy_score","N/A"),("G4","hallucination","not measured")]+[("R"+str(i),"retention","N/A") for i in range(1,7)]
     for ident,metric,gate in specs:
-        values={m: (report["models"][m]["new_rule_f1_strict"].get("mean") if ident=="T10" else (report["models"][m]["slices"]["all"].get(metric,{}).get("mean") if metric in METRICS else report["models"][m]["partner"].get(metric))) for m in models}
+        values={m: (report["models"][m]["new_rule_f1_strict"].get("mean") if ident=="T10" else (report["models"][m]["slices"].get("all",{}).get(metric,{}).get("mean") if metric in METRICS else report["models"][m]["partner"].get(metric))) for m in models}
         report["scorecard"].append({"id":ident,"metric":metric,"gate":gate,"status":"N/A","statuses":{},"values":values})
     for row in report["scorecard"]:
         metric=row["metric"]
         for model in models:
-            if model==baseline: continue
+            if model==baseline or not baseline: continue
             v=row["values"].get(model); status="N/A"
-            if row["id"]=="T1": status="PASS" if report["comparisons"][model][metric]["ci95"][0]>0 else "FAIL"
+            if "withheld" in report["comparisons"][model]: status="N/A"
+            elif row["id"]=="T1": status="PASS" if report["comparisons"][model][metric]["ci95"][0]>0 else "FAIL"
             elif row["id"]=="T2": status="PASS" if report["comparisons"][model]["finding_recall_strict"]["delta"]>=0 else "FAIL"
             elif row["id"]=="T3": status="PASS" if v is not None and v>=row["values"].get(baseline,0) else "FAIL"
             elif row["id"]=="T5": status="PASS" if v is not None and v>row["values"].get(baseline,0) else "FAIL"
             elif row["id"]=="G1": status="PASS" if v is not None and v>=.99 else "FAIL"
             row["statuses"][model]=status
-        challengers=[m for m in models if m!=baseline]
+        challengers=[m for m in models if m!=baseline and baseline]
         if challengers: row["status"]=row["statuses"].get(challengers[0],"N/A")
     def rounded(value):
         if isinstance(value, bool): return value
@@ -249,7 +475,8 @@ def summarize(run_dir):
     md=["# Fund Terms Review evaluation", "", "Baseline: `"+str(baseline)+"`", "", "## Run metadata", "", f"- Created UTC: {manifest.get('created_utc')}", f"- Git commit: {manifest.get('git_commit') or '—'}", f"- Dataset SHA-256: {manifest.get('dataset_sha256') or '—'}", f"- Config SHA-256: {manifest.get('config_sha256') or '—'}", f"- Hardware: {manifest.get('hardware') or '—'}"]
     for m in models:
         spec=manifest.get("models",{}).get(m,{})
-        md.append(f"- {m}: {spec.get('hf_repo','—')}@{spec.get('revision') or '—'}; adapter {spec.get('adapter_repo') or '—'}@{spec.get('adapter_revision') or '—'}; thinking mode {', '.join(report['models'][m].get('thinking_modes') or ['—'])}")
+        done=report["models"][m]["complete"]
+        md.append(f"- {m}: {spec.get('hf_repo','—')}@{spec.get('revision') or '—'}; adapter {spec.get('adapter_repo') or '—'}@{spec.get('adapter_revision') or '—'}; thinking mode {', '.join(report['models'][m].get('thinking_modes') or ['—'])}; rows {'complete' if done else 'INCOMPLETE, '+str(report['models'][m]['missing_rows'])+' (case, seed) rows missing, metrics unavailable'}")
     md += ["", "## Scorecard", "", "| ID | Metric | "+" | ".join(m+" value | "+m+" status" for m in models)+" |", "|---|---|"+"|".join(["---:|---"]*len(models))+"|"]
     for row in report["scorecard"]:
         cells=[row["id"],row["metric"]]
@@ -262,6 +489,9 @@ def summarize(run_dir):
             md.append("| "+sl+" | "+" | ".join(str(vals.get(k,{}).get("mean")) for k in ("finding_f1_strict","finding_recall_strict","verdict_accuracy"))+" |")
     md += ["", "## Paired comparisons", ""]
     for m, comps in report["comparisons"].items():
+        if "withheld" in comps:
+            md.append(f"- {m}: not compared with the baseline: rows missing, baseline {comps['withheld']['baseline_missing_rows']}, {m} {comps['withheld']['missing_rows']} (rerun the run into the same --out to fill them)")
+            continue
         for metric, v in comps.items(): md.append(f"- {m} {metric}: delta {v['delta']:.6f}, 95% CI [{v['ci95'][0]:.6f}, {v['ci95'][1]:.6f}]")
     md += ["", "## Partner-stage status", ""]
     cfg=manifest.get("config",{})
@@ -297,7 +527,9 @@ def summarize(run_dir):
     return report
 
 
-def run(args):
+
+def prepare(args):
+    """Validate a call and what it binds to; writes nothing. Raises ValueError when --out holds a different run."""
     eval_path=pathlib.Path(args.config).resolve(); models_path=pathlib.Path(args.models_file).resolve()
     ec=load_yaml(eval_path); mc=load_yaml(models_path); specs=mc.get("models",{})
     names=[x for x in args.models.split(",") if x]
@@ -331,37 +563,46 @@ def run(args):
             cases.append(c)
     if keep is not None and found!=keep: raise ValueError(f"case_ids: {len(keep-found)} IDs not found in the dataset")
     if ec.get("limit") is not None: cases=cases[:int(ec["limit"])]
-    seeds=ec.get("seeds",[0]); out=pathlib.Path(args.out).resolve(); out.mkdir(parents=True,exist_ok=True)
+    seeds=ec.get("seeds",[0]); out=pathlib.Path(args.out).resolve()
+    identity=run_identity(ec,cases,seeds,judge_identities(ec))
+    model_ids={n:model_identity(specs[n],ec.get("sampling",{}),models_path) for n in names}
+    manifest=None
+    if (out/"manifest.json").exists():
+        manifest=json.loads((out/"manifest.json").read_text(encoding="utf-8"))
+        if "identity" not in manifest: raise ValueError(f"{out} was made by an older fteval and holds no run identity; use a new --out")
+        changed=identity_changes(manifest["identity"],identity,model_ids,manifest["model_identities"])
+        if changed: raise ValueError(f"{out} holds a run with a different {', '.join(changed)}; nothing was written; use a new --out")
+    elif any((out/f).exists() for f in ("predictions.jsonl","scores.jsonl")):
+        raise ValueError(f"{out} holds answers but no manifest.json; use a new --out")
+    return argparse.Namespace(ec=ec,specs=specs,names=names,cases=cases,seeds=seeds,out=out,identity=identity,model_ids=model_ids,manifest=manifest,
+                              eval_path=eval_path,models_path=models_path,dataset_path=dp)
+
+
+def run(args):
+    plan=prepare(args)
+    ec,specs,names,cases,seeds,out,manifest,models_path,eval_path=(plan.ec,plan.specs,plan.names,plan.cases,plan.seeds,plan.out,plan.manifest,plan.models_path,plan.eval_path)
+    out.mkdir(parents=True,exist_ok=True)
     manifest_path=out/"manifest.json"
-    if manifest_path.exists():
-        manifest=json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest.setdefault("models",{}).update({n:{k:v for k,v in specs[n].items() if k!="mock_predictions"} for n in names})
-        dump(manifest_path,manifest)
-    else:
-        provenance={n:{k:v for k,v in specs[n].items() if k!="mock_predictions"} for n in names}
-        resolved_config=dict(ec); resolved_config["dataset"]=str(dp)
-        manifest={"created_utc":datetime.now(timezone.utc).isoformat(),"fteval_version":__version__,"git_commit":None,"config":resolved_config,"config_sha256":hashlib.sha256(eval_path.read_bytes()).hexdigest(),"dataset_sha256":hashlib.sha256(dp.read_bytes()).hexdigest(),"models":provenance,"hardware":os.getenv("FTEVAL_HARDWARE")}
+    resolved_config=dict(ec); resolved_config["dataset"]=str(plan.dataset_path)
+    config_sha=hashlib.sha256(eval_path.read_bytes()).hexdigest()
+    if manifest is None:
+        manifest={"created_utc":datetime.now(timezone.utc).isoformat(),"fteval_version":__version__,"git_commit":None,"dataset_sha256":file_sha256(plan.dataset_path),"models":{},"model_identities":{},"hardware":os.getenv("FTEVAL_HARDWARE")}
         try:
             manifest["git_commit"]=subprocess.check_output(["git","rev-parse","HEAD"],cwd=pathlib.Path(__file__).resolve().parents[1],stderr=subprocess.DEVNULL,text=True).strip()
         except (OSError,subprocess.CalledProcessError):
             pass
-        dump(manifest_path,manifest)
-    old_predictions=latest(lines(out/"predictions.jsonl"))
-    pred_by_key={(r["model"],r["case_id"],r["seed"]):r for r in old_predictions}
+    # Judges and models not recorded yet are added; everything else matched the recorded identity (prepare).
+    manifest["identity"]={**plan.identity,"judges":{**(manifest.get("identity") or {}).get("judges",{}),**plan.identity["judges"]}}
+    manifest["model_identities"].update(plan.model_ids)
+    manifest["config"]=resolved_config; manifest["config_sha256"]=config_sha
+    if (ec.get("whitecircle") or {}).get("enabled"): manifest["whitecircle_policy"]=wc_policy(ec["whitecircle"].get("command",[]),eval_path.parent)
+    dump(manifest_path,manifest)
+    pred_by_key={(r["model"],r["case_id"],r["seed"]):r for r in latest(lines(out/"predictions.jsonl"))}
     # A request that failed (HTTP error, timeout) is sent again on resume; a truncated answer is not.
     existing={k for k,r in pred_by_key.items() if not r.get("error")}
     sampling=ec.get("sampling",{})
-    # A cached answer is reused only if it was generated with today's effective settings (thinking mode and sampling
-    # included); otherwise it is generated again, so two versions in one report never differ in mode.
-    stale={}
-    for k in sorted(existing):
-        if k[0] in names and specs[k[0]]["backend"]=="openai":
-            why=settings_mismatch(pred_by_key[k],effective_settings(specs[k[0]],sampling))
-            if why: stale[k]=why
-    for k,why in list(stale.items())[:5]: print(f"regenerating {k[0]}/{k[1]}/seed {k[2]}: {why}",file=sys.stderr)
-    if stale: print(f"regenerating {len(stale)} cached prediction(s) whose generation settings differ or are unknown",file=sys.stderr)
-    existing-=set(stale)
-    scored={(r["model"],r["case_id"],r["seed"]) for r in lines(out/"scores.jsonl")}&existing
+    # A score counts only if it was made from the prediction now on record; otherwise it is made again.
+    scored={k for k,r in {(r["model"],r["case_id"],r["seed"]):r for r in lines(out/"scores.jsonl")}.items() if k in existing and r.get("prediction_sha256")==prediction_digest(pred_by_key[k])}
     append_lock=threading.Lock()
     def persist_score(name,case,seed,pred,record=None):
         key=(name,case["id"],seed)
@@ -372,12 +613,19 @@ def run(args):
                     f.write(json.dumps(record,ensure_ascii=False)+"\n"); f.flush()
             pred_by_key[key]=record; existing.add(key)
         if key not in scored:
-            score=clean_row(case,pred,name,seed)
+            score=clean_row(case,pred,name,seed); score["prediction_sha256"]=prediction_digest(record)
             with append_lock:
                 with open(out/"scores.jsonl","a",encoding="utf-8") as f:
                     f.write(json.dumps(score,ensure_ascii=False)+"\n"); f.flush()
             scored.add(key)
     for name in names:
+        # Cached answers first: any without a score for that very answer is scored again from the saved prediction.
+        for case in cases:
+            for seed in seeds:
+                key=(name,case["id"],seed)
+                if key in existing:
+                    record=pred_by_key[key]; pred={k:v for k,v in record.items() if k not in ("model","case_id","seed")}
+                    persist_score(name,case,seed,pred,record)
         pending=[(case,seed) for case in cases for seed in seeds if (name,case["id"],seed) not in existing]
         if specs[name]["backend"]=="openai" and pending:
             workers=max(1,int(ec.get("concurrency",1)))
@@ -387,121 +635,107 @@ def run(args):
                     case,seed=futures[future]
                     persist_score(name,case,seed,future.result())
         else:
-            for case in cases:
-                for seed in seeds:
-                    key=(name,case["id"],seed)
-                    if key in existing:
-                        record=pred_by_key[key]; pred={k:v for k,v in record.items() if k not in ("model","case_id","seed")}
-                        persist_score(name,case,seed,pred,record)
-                    else:
-                        persist_score(name,case,seed,prediction_for(specs[name],case,seed,models_path,sampling))
+            for case,seed in pending:
+                persist_score(name,case,seed,prediction_for(specs[name],case,seed,models_path,sampling))
+        # The model's rows are complete: only now is its provenance recorded.
+        manifest["models"][name]={k:v for k,v in specs[name].items() if k!="mock_predictions"}
+        dump(manifest_path,manifest)
     # Optional stages use persisted predictions; report generation remains offline.
-    optional_stages(out,ec,specs,names,cases,eval_path)
+    optional_stages(out,ec,specs,names,cases,eval_path,list(current_scores(out,[c["id"] for c in cases],seeds).values()))
     summarize(out)
 
 
-def optional_stages(out, ec, specs, names, cases, eval_path):
-    judge=ec.get("judge",{})
-    if judge.get("enabled"):
-        cache_path=out/"judge.jsonl"; cache_rows=lines(cache_path)
-        cached={r.get("key"):r for r in cache_rows if any(r.get(k) is not None for k in ("edit_acceptability","question_acceptability")) or r.get("error")}
-        credited={(r.get("key"),r.get("model")) for r in cache_rows}
-        second=judge.get("second") or {}
-        second_env=str(second.get("api_key_env") or ""); second_key=os.getenv(second_env,"") if second_env else ""
-        second_path=out/"judge_second.jsonl"; second_rows=lines(second_path) if second else []
-        second_cached={r.get("key"):r for r in second_rows if any(r.get(k) is not None for k in ("edit_acceptability","question_acceptability")) or r.get("error")}
-        second_credited={(r.get("key"),r.get("model")) for r in second_rows}
-        scores=latest(lines(out/"scores.jsonl")); max_cases=int(judge.get("max_cases",200))
+def judge_requests(row, prompt):
+    """The judge request for each strict-matched conflict or insufficient_information finding of one answer."""
+    for gi,pi in match_findings(row["pred_findings"],row["gold_findings"],prompt)["strict"]:
+        gold=row["gold_findings"][gi]; pred=row["pred_findings"][pi]
+        typ=gold.get("type")
+        if typ=="conflict":
+            ge=gold.get("edit") or {}; pe=pred.get("edit") or {}
+            field="edit_acceptability"
+            fix=lambda e:("replace \"%s\" with \"%s\"" % (e.get("current_span",""),e.get("replacement_span")) if e.get("replacement_span") else "delete \"%s\"" % e.get("current_span",""))
+            task=("A clause of a fund document has a problem. Judge whether the model's proposed fix is acceptable.\n"
+                  f"Problem (expert reference): {gold.get('explanation','')}\n"
+                  f"Expert reference fix: {fix(ge)}\n"
+                  f"Model's proposed fix: {fix(pe)}\n"
+                  "The model's fix is acceptable if it resolves the same problem with a small edit that complies with the provisions below. It does not need to match the reference word for word. The quoted current text is the faulty wording, not the correct answer.")
+        elif typ=="insufficient_information":
+            field="question_acceptability"
+            task=("Information needed to approve a fund document is missing. Judge whether the model's question is acceptable.\n"
+                  f"What is missing (expert reference): {gold.get('explanation','')}\n"
+                  f"Expert reference question: {gold.get('question','')}\n"
+                  f"Model's question: {pred.get('question','')}\n"
+                  "The model's question is acceptable if it objectively asks for the same missing fact or document. It does not need to match the reference word for word.")
+        else: continue
+        provisions_text=[]
+        for pid in sorted(provisions(gold)|provisions(pred)):
+            match=re.search(r"\["+re.escape(pid)+r"\](.*?)(?=\n\s*\[[^\]]+\]|\Z)",prompt,re.S)
+            if match: provisions_text.append("["+pid+"] "+match.group(1)[:1500])
+        yield f"{gi}:{pi}", field, task+"\nProvision text:\n"+("\n".join(provisions_text) or "(none cited)")+"\nReturn only JSON {\"acceptable\":true|false,\"reason\":string}."
+
+
+def run_judge(path, identity, api_key, names, scores, prompts, max_cases):
+    """Send each matched pair to one judge and append a verdict row per (model, case, seed, pair). The cache key is the
+    judge identity plus the prompt, so another judge never reuses a verdict; the row carries the digest of the answer
+    it judges, which is what the report checks."""
+    import httpx
+    jhash=sha256_json(identity); rows=lines(path)
+    cached={r["key"]:{k:v for k,v in r.items() if k in ("key","reason","error",*JUDGE_FIELDS)} for r in rows if r.get("key") and (r.get("error") or any(r.get(k) is not None for k in JUDGE_FIELDS))}
+    have={(r.get("key"),r.get("model"),r.get("case_id"),r.get("seed"),r.get("pair"),r.get("prediction_sha256")) for r in rows}
+    for model in names:
+        for row,pair,field,prompt in capped_judge_requests(scores,model,prompts,max_cases):
+            key=sha256_json({"judge":identity,"prompt":prompt})
+            if key not in cached:
+                try:
+                    payload={"model":identity["model"],"messages":[{"role":"user","content":prompt}],"temperature":0,**({"provider":identity["provider"]} if identity["provider"] else {})}
+                    response=httpx.post(identity["base_url"]+"/chat/completions",headers={"Authorization":"Bearer "+api_key},json=payload,timeout=120)
+                    response.raise_for_status(); raw=response.json()["choices"][0]["message"]["content"]
+                    verdict, reason=judge_verdict(raw); cached[key]={"key":key,field:verdict,"reason":reason}
+                except Exception as e: cached[key]={"key":key,"error":str(e)}
+            mark=(key,model,row["case_id"],row["seed"],pair,row["prediction_sha256"])
+            if mark not in have:
+                entry={**cached[key],"model":model,"judge":jhash,"case_id":row["case_id"],"seed":row["seed"],"pair":pair,"prediction_sha256":row["prediction_sha256"]}
+                with open(path,"a",encoding="utf-8") as f: f.write(json.dumps(entry,ensure_ascii=False)+"\n")
+                have.add(mark)
+
+
+def optional_stages(out, ec, specs, names, cases, eval_path, scores):
+    """``scores``: the run's current score rows (see current_scores)."""
+    judge=ec.get("judge",{}); judges=judge_identities(ec)
+    if judges:
         # Score rows omit the prompt (about 280k characters per case); look it up from the dataset.
-        prompts={c["id"]:c["messages"][0]["content"] for c in cases}
-        keyenv=judge.get("api_key_env","OPENROUTER_API_KEY"); api_key=os.getenv(keyenv,"")
+        prompts={c["id"]:c["messages"][0]["content"] for c in cases}; max_cases=int(judge.get("max_cases",200))
+        persist_judge_sample(out,names,scores,prompts,max_cases)
+        api_key=os.getenv(judge.get("api_key_env","OPENROUTER_API_KEY"),"")
         if api_key:
-            import httpx
-            for model in names:
-                considered=0
-                for row in scores:
-                    if row["model"]!=model: continue
-                    for gi,pi in match_findings(row["pred_findings"],row["gold_findings"],prompts[row["case_id"]])["strict"]:
-                        gold=row["gold_findings"][gi]; pred=row["pred_findings"][pi]
-                        typ=gold.get("type")
-                        if typ=="conflict":
-                            ge=gold.get("edit") or {}; pe=pred.get("edit") or {}
-                            field="edit_acceptability"
-                            fix=lambda e:("replace \"%s\" with \"%s\"" % (e.get("current_span",""),e.get("replacement_span")) if e.get("replacement_span") else "delete \"%s\"" % e.get("current_span",""))
-                            task=("A clause of a fund document has a problem. Judge whether the model's proposed fix is acceptable.\n"
-                                  f"Problem (expert reference): {gold.get('explanation','')}\n"
-                                  f"Expert reference fix: {fix(ge)}\n"
-                                  f"Model's proposed fix: {fix(pe)}\n"
-                                  "The model's fix is acceptable if it resolves the same problem with a small edit that complies with the provisions below. It does not need to match the reference word for word. The quoted current text is the faulty wording, not the correct answer.")
-                        elif typ=="insufficient_information":
-                            field="question_acceptability"
-                            task=("Information needed to approve a fund document is missing. Judge whether the model's question is acceptable.\n"
-                                  f"What is missing (expert reference): {gold.get('explanation','')}\n"
-                                  f"Expert reference question: {gold.get('question','')}\n"
-                                  f"Model's question: {pred.get('question','')}\n"
-                                  "The model's question is acceptable if it objectively asks for the same missing fact or document. It does not need to match the reference word for word.")
-                        else: continue
-                        if considered>=max_cases: break
-                        considered+=1
-                        provisions_text=[]
-                        for pid in sorted(provisions(gold)|provisions(pred)):
-                            match=re.search(r"\["+re.escape(pid)+r"\](.*?)(?=\n\s*\[[^\]]+\]|\Z)",prompts[row["case_id"]],re.S)
-                            if match: provisions_text.append("["+pid+"] "+match.group(1)[:1500])
-                        prompt=task+"\nProvision text:\n"+("\n".join(provisions_text) or "(none cited)")+"\nReturn only JSON {\"acceptable\":true|false,\"reason\":string}."
-                        digest=hashlib.sha256(prompt.encode()).hexdigest()
-                        if digest not in cached:
-                            try:
-                                response=httpx.post(judge.get("base_url","https://openrouter.ai/api/v1").rstrip("/")+"/chat/completions",headers={"Authorization":"Bearer "+api_key},json={"model":judge.get("model"),"messages":[{"role":"user","content":prompt}],"temperature":0,**({"provider":judge["provider"]} if judge.get("provider") else {})},timeout=120)
-                                response.raise_for_status(); raw=response.json()["choices"][0]["message"]["content"]
-                                verdict, reason=judge_verdict(raw); cached[digest]={"key":digest,field:verdict,"reason":reason}
-                            except Exception as e: cached[digest]={"key":digest,"error":str(e)}
-                        if field not in cached[digest] and not cached[digest].get("error"):
-                            # A prior entry can answer the same prompt while carrying
-                            # the score under its model-specific metric field.
-                            cached[digest][field]=cached[digest].get("edit_acceptability",cached[digest].get("question_acceptability"))
-                        if (digest,model) not in credited:
-                            entry={**cached[digest],"model":model}
-                            with open(cache_path,"a",encoding="utf-8") as f: f.write(json.dumps(entry,ensure_ascii=False)+"\n")
-                            credited.add((digest,model))
-                        if second_key:
-                            if digest not in second_cached:
-                                try:
-                                    payload={"model":second.get("model"),"messages":[{"role":"user","content":prompt}],"temperature":0}
-                                    if second.get("provider"): payload["provider"]=second["provider"]
-                                    response=httpx.post(str(second.get("base_url","")).rstrip("/")+"/chat/completions",headers={"Authorization":"Bearer "+second_key},json=payload,timeout=120)
-                                    response.raise_for_status(); raw=response.json()["choices"][0]["message"]["content"]
-                                    verdict, reason=judge_verdict(raw); second_cached[digest]={"key":digest,field:verdict,"reason":reason}
-                                except Exception as e: second_cached[digest]={"key":digest,"error":str(e)}
-                            if field not in second_cached[digest] and not second_cached[digest].get("error"):
-                                second_cached[digest][field]=second_cached[digest].get("edit_acceptability",second_cached[digest].get("question_acceptability"))
-                            if (digest,model) not in second_credited:
-                                entry={**second_cached[digest],"model":model}
-                                with open(second_path,"a",encoding="utf-8") as f: f.write(json.dumps(entry,ensure_ascii=False)+"\n")
-                                second_credited.add((digest,model))
+            run_judge(out/"judge.jsonl",judges["primary"],api_key,names,scores,prompts,max_cases)
+            second=judge.get("second") or {}
+            second_key=os.getenv(str(second.get("api_key_env") or ""),"") if second.get("api_key_env") else ""
+            if second_key: run_judge(out/"judge_second.jsonl",judges["second"],second_key,names,scores,prompts,max_cases)
+
+    current={(r["model"],r["case_id"],r["seed"]) for r in scores}
     wc=ec.get("whitecircle",{})
     if wc.get("enabled"):
         for model in names:
             wd=out/"whitecircle"; wd.mkdir(exist_ok=True)
-            pred={ (p["case_id"],p["seed"]):p for p in lines(out/"predictions.jsonl") if p["model"]==model}
+            pred={(p["case_id"],p["seed"]):p for p in latest(lines(out/"predictions.jsonl")) if p["model"]==model and (model,p["case_id"],p["seed"]) in current}
             inp=wd/(model+".input.jsonl"); result=wd/(model+".result.json")
             casemap={c["id"]:c for c in cases}; seeds=ec.get("seeds",[0])
             with open(inp,"w",encoding="utf-8") as f:
-                for (cid,seed),p in pred.items(): f.write(json.dumps({"id":f"{cid}:{seed}","prompt":casemap[cid]["messages"][0]["content"],"answer":p.get("raw")},ensure_ascii=False)+"\n")
-            output=wd/(model+".output.jsonl"); cmd=list(wc.get("command",[]))+["--input",str(inp),"--output",str(output),"--answer_field","answer"]
+                for (cid,seed),p in pred.items(): f.write(json.dumps(wc_input_row(f"{cid}:{seed}",casemap[cid]["messages"][0]["content"],p.get("raw")),ensure_ascii=False)+"\n")
+            output=wd/(model+".output.jsonl"); cmd=white_circle_command(wc.get("command",[]),inp,output)
             try:
+                output.unlink(missing_ok=True)
                 proc=subprocess.run(cmd,cwd=eval_path.parent,capture_output=True,text=True)
                 if proc.returncode:
                     data={"whitecircle_error":(proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()}
                 else:
-                    scores=[]
-                    for r in lines(output):
-                        v=r.get("reward"); rewards=r.get("rewards")
-                        if isinstance(v,(int,float)): scores.append(float(v))
-                        elif isinstance(rewards,dict) and isinstance(rewards.get("policy"),(int,float)): scores.append(float(rewards["policy"]))
-                        elif isinstance(rewards,dict): scores.extend([float(x) for x in rewards.values() if isinstance(x,(int,float))][:1])
-                    data={"whitecircle_policy_score":statistics.mean(scores) if scores else None,"whitecircle_scored":len(scores)/len(pred) if pred else 0.0}
-                dump(result,data)
-            except Exception as e: dump(result,{"whitecircle_error":str(e)})
+                    vals=wc_rewards(lines(output),{f"{cid}:{seed}" for cid,seed in pred})
+                    data={"whitecircle_policy_score":statistics.mean(vals) if vals else None,"whitecircle_scored":len(vals)/len(pred) if pred else 0.0}
+                # The saved score is bound to the answers it scored and the policy that scored them (checked by the report).
+                bound={"input_sha256":wc_input_digest(pred),"policy_sha256":sha256_json(wc_policy(wc.get("command",[]),eval_path.parent))}
+                dump(result,{**data,**bound})
+            except Exception as e: dump(result,{"whitecircle_error":str(e),"input_sha256":wc_input_digest(pred),"policy_sha256":sha256_json(wc_policy(wc.get("command",[]),eval_path.parent))})
     retention=ec.get("retention",{})
     if retention.get("enabled") and retention.get("command_template"):
         retroot=out/"retention"; retroot.mkdir(exist_ok=True)
@@ -516,6 +750,8 @@ def optional_stages(out, ec, specs, names, cases, eval_path):
                     data=json.loads(target.read_text(encoding="utf-8")); result={task:{k:v for k,v in metrics.items() if isinstance(v,(int,float))} for task,metrics in data.get("results",{}).items() if isinstance(metrics,dict)}
                 dump(retroot/(model+".result.json"),result)
             except Exception as e: dump(retroot/(model+".result.json"),{"error":str(e)})
+
+
 
 
 def main():

@@ -14,10 +14,9 @@ The metric definitions and score card come from the [evaluation metrics review](
 
 ## Install
 
-Python 3.11 or newer. Dependencies: `PyYAML` and `httpx`. Install `modal` only on the machine that deploys.
+Use Python 3.11 or newer with `PyYAML` and `httpx`. Install `modal` only on the machine that deploys. Run these commands from the directory containing this README.
 
 ```sh
-cd candidates/ft-hf-fund-terms-review-br/eval
 python3 -m pip install -e .
 python3 fixtures/make_fixtures.py /mnt/hdd1/fund-casegen/dataset/test.jsonl   # local fixtures, not in git
 ```
@@ -89,12 +88,12 @@ Run the printed command, then paste the URL that `modal deploy` prints into `bas
 ## 3. Run and report
 
 ```sh
-cp configs/eval.example.yaml eval.yaml      # set dataset, seeds, baseline, partner stages
-python3 -m fteval run --config eval.yaml --models-file models.yaml --models base,sft-v2 --out runs/2026-12-07-sft-v2
+cp configs/eval.example.yaml configs/eval.yaml   # set dataset, seeds, baseline, partner stages; keep it in configs/: its case_ids path is relative to the file
+python3 -m fteval run --config configs/eval.yaml --models-file models.yaml --models base,sft-v2 --out runs/2026-12-07-sft-v2
 python3 -m fteval report runs/2026-12-07-sft-v2      # rebuild offline, byte-identical
 ```
 
-`run` sends requests concurrently (`concurrency`) and appends each answer to `predictions.jsonl` as soon as it arrives. It is resumable: answers already present for a `(model, case, seed)` are never requested again, so a crashed or partial run continues where it stopped. To compare a new version, rerun into the same directory with the new version added to `--models`. The baseline's existing answers are reused, so they are not paid for again.
+`run` sends requests concurrently (`concurrency`) and appends each answer to `predictions.jsonl` as soon as it arrives. It is resumable under a strict rule: an `--out` directory binds to one run identity (the bound config, the selected cases with a digest of each prompt, gold, country, slice and version label in order, the seeds, each judge's model, provider and base URL, and per model its effective settings, which include `hf_repo`, `revision`, `adapter_repo`, `adapter_revision`, the thinking mode and the sampling parameters (`sampling.seed` is ignored: the request seed is the case seed), plus a content hash of a local adapter's config and weight files, of a local full-model export's config, weight and tokenizer files (`hf_repo` a directory), of a mock predictions file, and of the chat template, and the extra vLLM args, that `reproduce --extra-vllm-args` records). Running into the directory again recomputes it: a difference (another `--cases`/`limit`/filter, other seeds, an edited case, another judge, a replaced local adapter or model export, other extra vLLM args or chat template content, other settings for a model already in the run) makes `run` and `reproduce` exit 2 before writing anything, and you start a new `--out`. Nothing is regenerated or repaired. To compare a new version, rerun into the same directory with the new version added to `--models` (or the second `reproduce` call): a model not yet in the run is added, and its provenance enters `manifest.json` once its rows are complete; a model already in the run with the same identity only fills its missing rows, and a failed request is sent again. Every score row records `prediction_sha256`, and the report uses only rows that match the saved prediction. A model missing any `(case, seed)` row has no metrics (`complete: false`, `missing_rows`), and a comparison is withheld (`withheld`) unless both sides are complete over the same cases and seeds. The comparison partner is the baseline recorded in the run; the models file is not read at report time. `concurrency`, `whitecircle` and `retention` may change between calls. The report publishes a judge mean only when every pair in that judge's capped sample has a verdict without an error. The sample consists of the first `max_cases` matched pairs per model. A saved White Circle result carries the digest of the answers it scored and of the policy (command and the files it names); the report withholds it when either differs from the run's current ones, and withholds its mean when `whitecircle_scored` is below 1.
 
 Outputs in the run directory:
 
@@ -102,7 +101,7 @@ Outputs in the run directory:
 |---|---|
 | `report.md` | Run metadata, score card (T1–T10, G1–G4, R1–R6) with one status per model, slice tables, paired comparisons, partner-stage status |
 | `report.json` | The same, machine-readable |
-| `manifest.json` | Config and its SHA-256, dataset SHA-256, git commit, model provenance, hardware (`FTEVAL_HARDWARE`) |
+| `manifest.json` | Config and its SHA-256, the run identity and each model's identity, dataset SHA-256, git commit, model provenance (once a model's rows are complete), hardware (`FTEVAL_HARDWARE`) |
 | `predictions.jsonl` | Raw answers with usage and latency |
 | `scores.jsonl` | Parsed verdict, match counts and flags per model, case and seed |
 
@@ -112,8 +111,8 @@ Official base-vs-tuned comparisons run on a frozen stratified subset of the out-
 
 ## Partner stages (off by default)
 
-- **Judge:** set `judge.enabled: true`, `judge.model` and `OPENROUTER_API_KEY`. `judge.provider` is passed to OpenRouter as provider routing; the example config routes only to Baseten. Checked on 2026-12-06: gold answers score 1.0 (6 of 6) and the same findings with wrong fixes or off-topic questions score 0.0 (6 of 6). Responses are cached in `judge.jsonl` by request hash, so reruns and `report` cost nothing. An optional `judge.second` block (for example Nebius Token Factory, OpenAI-compatible: `model`, `base_url`, `api_key_env`, optional `provider`) sends the same prompts to a second judge, caches them in `judge_second.jsonl`, and adds per-model `*_second` means, `judge_agreement`, `judge_agreement_n` and `judge_kappa` to `report.json` plus a `### second judge` status section to `report.md`. Its `provider` is never inherited from the primary judge, and it stays off when its API key is unset.
-- **White Circle:** create the environment and policies (`docs/participant-guide/white-circle.md`), fill in `configs/whitecircle.example.yaml` and set `whitecircle.enabled: true`. The command runs with the eval config's directory as its working directory.
+- **Judge:** set `judge.enabled: true`, `judge.model` and `OPENROUTER_API_KEY`. `judge.provider` is passed to OpenRouter as provider routing; the example config routes only to Baseten. Checked on 2026-12-06: gold answers score 1.0 (6 of 6) and the same findings with wrong fixes or off-topic questions score 0.0 (6 of 6). Responses are cached in `judge.jsonl` by judge identity and request hash, so reruns and `report` cost nothing. Verdict rows carry the judge identity and the digest of the answer they judge; `report` aggregates only verdicts of the recorded judge for each model's current answers (primary and second judge). An optional `judge.second` block (for example Nebius Token Factory, OpenAI-compatible: `model`, `base_url`, `api_key_env`, optional `provider`) sends the same prompts to a second judge, caches them in `judge_second.jsonl`, and adds per-model `*_second` means, `judge_agreement`, `judge_agreement_n` and `judge_kappa` to `report.json` plus a `### second judge` status section to `report.md`. Its `provider` is never inherited from the primary judge, and it stays off when its API key is unset. The judge stage records each model's selected pairs and its `max_cases` in `judge_sample.json`. If the dataset is missing or changed, `report` uses that model's saved selection when its cap matches the current cap. An older selection with only a run-wide cap can be used if it fills the current cap and the saved cap matches. If membership is unknown, the report withholds judge means, agreement and kappa.
+- **White Circle:** create the environment and policies (`docs/participant-guide/white-circle.md`), fill in `configs/whitecircle.example.yaml` and set `whitecircle.enabled: true`. The command runs in the eval config's directory. Put the policy YAML at the path named by `whitecircle.command`. For the example `whitehalo` command on the host, put `WHITECIRCLE_API_KEY` in the `.env` file in that directory so the scorer container receives it.
 - **Retention:** set `retention.command_template` to a command that writes an lm-eval results JSON to `{out}`. Placeholders: `{base_url}`, `{served_model}`, `{tasks}`, `{out}`.
 
 A partner failure is recorded in the report and does not stop scoring.

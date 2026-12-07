@@ -149,10 +149,11 @@ def test_cli_default_group_size_writes_no_arms_when_nothing_kept(tmp_path, capsy
     write_jsonl(wp, [wc_row(bg.to_unscored_rows([rollout])[0], [1.0] * 2)])
     arms = tmp_path / "arms"
     base = ["merge", "--rollouts", str(rp), "--cases", str(cp), "--wc-scored",
-            str(wp), "--out-dir", str(arms), "--cases-sha256", bg.file_sha256(cp)]
+            str(wp), "--out-dir", str(arms), "--cases-sha256", bg.file_sha256(cp), "--allow-unverified"]
 
     assert bg.main([*base, "--group-size", "2"]) == 0
-    assert (arms / "arm_a.jsonl").exists() and (arms / "arm_b.jsonl").exists()
+    generation = bg.resolve_generation(arms)[0]
+    assert (generation / "arm_a.jsonl").exists() and (generation / "arm_b.jsonl").exists()
 
     default = tmp_path / "default"
     base[base.index(str(arms))] = str(default)
@@ -240,7 +241,7 @@ def _merge_argv(tmp_path, case, rollout, out, *, pin=None):
     write_jsonl(cp, [case])
     write_jsonl(wp, [priced(rollout)])
     return ["merge", "--rollouts", str(rp), "--cases", str(cp), "--wc-scored", str(wp), "--out-dir", str(out),
-            "--cases-sha256", pin or bg.file_sha256(cp)]
+            "--cases-sha256", pin or bg.file_sha256(cp), "--allow-unverified"]
 
 
 def test_merge_refuses_a_case_file_other_than_the_pinned_train_file(tmp_path, capsys):
@@ -262,9 +263,10 @@ def test_merge_accepts_a_matching_manifest_and_records_the_pin(tmp_path):
     case, rollout = one_case("pin-2")
     out = tmp_path / "arms"
     argv = _merge_argv(tmp_path, case, rollout, out)
-    (tmp_path / "rollouts.jsonl.manifest.json").write_text(json.dumps({"cases_sha256": argv[-1]}), encoding="utf-8")
+    (tmp_path / "rollouts.jsonl.manifest.json").write_text(json.dumps({"cases_sha256": argv[-2]}), encoding="utf-8")
     assert bg.main(argv) == 0
-    assert json.loads((out / "report.json").read_text(encoding="utf-8"))["cases_sha256"] == argv[-1]
+    report = json.loads((bg.resolve_generation(out)[0] / "report.json").read_text(encoding="utf-8"))
+    assert report["cases_sha256"] == argv[-2]
 
 
 def test_a_failed_remerge_keeps_the_previous_matching_pair(tmp_path, monkeypatch):
@@ -272,8 +274,11 @@ def test_a_failed_remerge_keeps_the_previous_matching_pair(tmp_path, monkeypatch
     out = tmp_path / "arms"
     argv = _merge_argv(tmp_path, case, rollout, out)
     assert bg.main(argv) == 0
-    before = {name: (out / name).read_bytes() for name in ("arm_a.jsonl", "arm_b.jsonl", "report.json")}
+    directory, generation = bg.resolve_generation(out)
+    before = {name: (directory / name).read_bytes() for name in ("arm_a.jsonl", "arm_b.jsonl", "report.json")}
 
+    other_case, other_rollout = one_case("atomic-1")
+    argv = _merge_argv(tmp_path, other_case, other_rollout, out)
     real = bg._write_jsonl
     calls = []
 
@@ -286,8 +291,9 @@ def test_a_failed_remerge_keeps_the_previous_matching_pair(tmp_path, monkeypatch
     monkeypatch.setattr(bg, "_write_jsonl", flaky)
     with pytest.raises(OSError):
         bg.main(argv)
-    assert {name: (out / name).read_bytes() for name in before} == before
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []  # no staging debris
+    assert bg.resolve_generation(out) == (directory, generation)
+    assert {name: (directory / name).read_bytes() for name in before} == before
+    assert sorted(p.name for p in out.iterdir() if p.name.startswith(".") and p.name != bg.MARKER) == []  # no debris
 
 
 def test_a_rerun_with_nothing_kept_leaves_the_old_pair_and_notes_the_failure(tmp_path):
@@ -295,7 +301,8 @@ def test_a_rerun_with_nothing_kept_leaves_the_old_pair_and_notes_the_failure(tmp
     out = tmp_path / "arms"
     argv = _merge_argv(tmp_path, case, rollout, out)
     assert bg.main(argv) == 0
-    before = (out / "report.json").read_bytes()
+    directory, _ = bg.resolve_generation(out)
+    before = (directory / "report.json").read_bytes()
     assert bg.main([*argv, "--group-size", "2"]) == 1  # group size 2 matches no 4-completion rollout
-    assert (out / "report.json").read_bytes() == before
+    assert bg.resolve_generation(out)[0] == directory and (directory / "report.json").read_bytes() == before
     assert json.loads((tmp_path / "arms.report.failed.json").read_text(encoding="utf-8"))["kept"] == 0

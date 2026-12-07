@@ -87,14 +87,37 @@ def vllm_command(args, adapter, port):
     return cmd + shlex.split(args.extra_vllm_args or "")
 
 
-def wait_ready(base_url, proc, timeout):
+def is_file(value):
+    """Whether ``value`` names a file; a literal template too long or malformed for a path is text, not a file."""
+    try:
+        return pathlib.Path(value).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def extra_args_identity(extra):
+    """The extra vLLM args as given, and the ``--chat-template`` they name (a file, or a literal template)."""
+    tokens = shlex.split(extra or "")
+    template = None
+    for i, token in enumerate(tokens):
+        if token == "--chat-template" and i + 1 < len(tokens):
+            template = tokens[i + 1]
+        elif token.startswith("--chat-template="):
+            template = token.split("=", 1)[1]
+    if template is not None and is_file(template):
+        template = str(pathlib.Path(template).resolve())
+    return {"extra_vllm_args": extra or None, "chat_template": template}
+
+
+def wait_ready(base_url, proc, timeout, headers=None):
+    """Poll ``/models`` until 200; ``headers`` carry the Authorization the requests will send (a keyed server answers 401 without it)."""
     import httpx
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc is not None and proc.poll() is not None:
             raise RuntimeError(f"model server exited with code {proc.returncode}; see server.log")
         try:
-            if httpx.get(base_url.rstrip("/") + "/models", timeout=5).status_code == 200:
+            if httpx.get(base_url.rstrip("/") + "/models", headers=headers or {}, timeout=5).status_code == 200:
                 return
         except Exception:
             pass
@@ -120,12 +143,13 @@ def main(argv=None):
     ap.add_argument("--served-model", help="model name the server answers to (default: base, or --name with an adapter)")
     ap.add_argument("--base-url", help="use a running OpenAI-compatible server; no server is started")
     ap.add_argument("--extra-vllm-args", help="appended to the vLLM command, e.g. '--tensor-parallel-size 2'")
+    ap.add_argument("--omit-chat-template-kwargs", action="store_true", help="send no chat_template_kwargs (for a server whose template or API rejects it); the default is thinking off, and an entry already in config/models.yaml keeps its own value")
     ap.add_argument("--ready-timeout", type=int, default=3600)
     ap.add_argument("--allow-dataset-mismatch", action="store_true")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and the server command; start nothing")
     args = ap.parse_args(argv)
 
-    out = pathlib.Path(args.out).resolve(); cfg = out / "config"; cfg.mkdir(parents=True, exist_ok=True)
+    out = pathlib.Path(args.out).resolve(); cfg = out / "config"
     adapter = adapter_path(args)
     if adapter is not None and args.name == "base":
         raise ValueError("give the tuned version its own --name (for example sft)")
@@ -148,6 +172,8 @@ def main(argv=None):
         got = sha256(dataset)
         if got != want and not args.allow_dataset_mismatch:
             raise ValueError(f"dataset SHA-256 {got} does not match the case file header {want}")
+    cfg.mkdir(parents=True, exist_ok=True)
+    previous = {f: (cfg / f).read_bytes() if (cfg / f).exists() else None for f in ("eval.yaml", "models.yaml")}
     (cfg / "eval.yaml").write_text(yaml.safe_dump({
         "dataset": str(dataset), "filter": {"case_ids": str(pathlib.Path(args.cases).resolve())} if args.cases != "all" else {},
         "seeds": [int(s) for s in args.seeds.split(",")],
@@ -155,11 +181,30 @@ def main(argv=None):
         "concurrency": args.concurrency, "baseline": "base", "bootstrap": {"samples": 1000, "seed": 1234}}, sort_keys=False))
     models_file = cfg / "models.yaml"
     models = (yaml.safe_load(models_file.read_text()) or {}).get("models", {}) if models_file.exists() else {}
-    models[args.name] = {"backend": "openai", "base_url": base_url, "served_model": served,
-                         "hf_repo": args.model, "revision": args.revision,
-                         "adapter_repo": args.adapter_repo or (str(adapter) if adapter else None),
-                         "adapter_revision": args.adapter_revision}
+    # An entry from an earlier call keeps what this call does not set (chat_template_kwargs, null meaning "omit", and
+    # api_key_env), so a second call never changes how the first version was generated.
+    entry = dict(models.get(args.name) or {})
+    entry.update({"backend": "openai", "base_url": base_url, "served_model": served,
+                  "hf_repo": args.model, "revision": args.revision,
+                  "adapter_repo": args.adapter_repo or (str(adapter) if adapter else None),
+                  "adapter_revision": args.adapter_revision})
+    # How the server was started is part of the model's identity: the extra args and the chat template's content.
+    for key, value in extra_args_identity(args.extra_vllm_args).items():
+        if value is None: entry.pop(key, None)
+        else: entry[key] = value
+    if args.omit_chat_template_kwargs:
+        entry["chat_template_kwargs"] = None
+    models[args.name] = entry
     models_file.write_text(yaml.safe_dump({"models": models}, sort_keys=False))
+    run_args = argparse.Namespace(config=str(cfg / "eval.yaml"), models_file=str(models_file), models=args.name, out=str(out))
+    from . import __main__ as cli
+    try:
+        cli.prepare(run_args)  # refuses a run whose identity differs from the one in --out, before the server starts
+    except ValueError:
+        for f, data in previous.items():  # a refused call leaves the saved configuration as it was
+            if data is None: (cfg / f).unlink()
+            else: (cfg / f).write_bytes(data)
+        raise
 
     if not os.environ.get("FTEVAL_HARDWARE"):
         try:
@@ -174,10 +219,10 @@ def main(argv=None):
             log = open(out / f"server-{args.name}.log", "w")
             print("starting:", shlex.join(server), flush=True)
             proc = subprocess.Popen(server, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        wait_ready(base_url, proc, args.ready_timeout)
+        key = os.getenv(entry["api_key_env"], "") if entry.get("api_key_env") else ""
+        wait_ready(base_url, proc, args.ready_timeout, {"Authorization": "Bearer " + key} if key else None)
         print("server ready; scoring", flush=True)
-        from . import __main__ as cli
-        cli.run(argparse.Namespace(config=str(cfg / "eval.yaml"), models_file=str(models_file), models=args.name, out=str(out)))
+        cli.run(run_args)
     finally:
         if proc is not None and proc.poll() is None:
             os.killpg(proc.pid, signal.SIGTERM)

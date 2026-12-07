@@ -23,14 +23,14 @@ It checks that the pieces fit together. It says nothing about model quality, mem
 ```sh
 export HALO_VENV=/mnt/hdd1/halo-local/venv          # uv sync --frozen --no-install-package causal-conv1d --no-dev --extra modal
 export VLLM_VENV=/mnt/hdd1/halo-local/vllm-venv     # uv pip install vllm==0.27.1
-export DATASET=/mnt/hdd1/fund-casegen/dataset WORK=/mnt/hdd1/halo-local/work5
+export DATASET=/mnt/hdd1/fund-casegen/dataset WORK=/mnt/hdd1/halo-local/work-r7   # new or empty: the script refuses a used WORK
 export HF_HOME=/mnt/hdd1/halo-local/hf-home
 fund_terms/training/local_smoke/run_local_smoke.sh
 ```
 
-## Asserted by the script (run of 2026-12-07, work5; RTX 3070 8 GB, Halo 1.3.0, torch 2.11.0+cu130, vLLM 0.27.1)
+## Asserted by the script (run of 2026-12-07, work-r7; RTX 3070 8 GB, Halo 1.3.0, torch 2.11.0+cu130, vLLM 0.27.1)
 
-The script exits 0 in about 4 minutes. Each line below is one assertion; the run writes the measured values to `$WORK/asserted.json` and prints them last. The values are from that run; the assertions are the contract.
+Round 3 (2026-12-07) changed the near-miss, GRPO-labels and merge steps (single-conflict case priced to exactly 0; Halo's collator mask and a schema-only tool field; generation-publishing merge with `--allow-unverified` and `--export-dir`); the values below are from the run before that and are replaced by the next full run. The script exits 0 in about 4 minutes. Each line below is one assertion; the run writes the measured values to `$WORK/asserted.json` and prints them last. The values are from that run; the assertions are the contract.
 
 | Check (`checks.py` or inline) | Asserts | Value in the run |
 |---|---|---|
@@ -38,9 +38,9 @@ The script exits 0 in about 4 minutes. Each line below is one assertion; the run
 | `prepare_data.py` | 96 + 16 cases kept at 7,168 tokens, none dropped; at 6,000 some are dropped, never truncated, and kept + dropped = 112 | at 6,000: validation 4 kept, 12 dropped |
 | Base vs V2 routed experts (`param_check`) | every `mixer.experts.N.{up,down}_proj` of the base (3 MoE layers x 8 experts x 2 = the config's count) is in the V2 export with its shape and finite; at least one moved; a missing key fails | 48 of 48 present, 48 changed |
 | SFT labels (`checks.py sft-labels`) | Halo's row path plus completion-only collator on a real row with findings: supervised labels equal their input ids, form one span, and decode to the assistant header, `<think></think>`, the exact gold answer and `<|im_end|>`, with no prompt text. Halo's span policy supervises the header too (`include_marker`) | 140 of 5,368 tokens |
-| Near-miss reward (`checks.py near-miss`) | through `task_score.score_case_completions` on a real conflict case: gold 1.0, gold plus a spurious finding strictly between 0 and 1, a worsening edit and a wrong verdict 0 | 1.0, 0.667, 0.0, 0.0 |
-| `merge` report | lengths from Halo's renderer, prompt cap 16,384 and completion cap 1,024 respected, every kept group counted; both arms have an unequal-reward group (`arm_guard`) | 7 groups, max prompt 5,863, max completion 545 |
-| GRPO labels (`checks.py grpo-labels`) | Halo's `render_offline_grpo_row` and `tokenize_prompt_completions` on a real lookup history (user, assistant call, tool reply): the prompt ids hold the call, reply and tool declaration; each completion's ids decode to the header, `<think></think>`, the final answer once, and `<|im_end|>`; no final answer in the prompt, no history in a completion | prompt 5,779 tokens, completions 22 / 534 / 539 / 537 |
+| Near-miss reward (`checks.py near-miss`) | through `task_score.score_case_completions` on a real case with exactly one conflict finding: gold 1.0, gold plus a spurious finding strictly between 0 and 1, a worsening edit and a wrong verdict exactly 0 | 1.0, 0.667, 0.0, 0.0 |
+| `merge` report | the merge runs with `--allow-unverified` (digest from the file itself) and `--export-dir` (rollout manifest and export digest still checked) and publishes `generations/<id>/` plus `CURRENT`; the report carries the export digest; lengths from Halo's renderer, prompt cap 16,384 and completion cap 1,024 respected, every kept group counted; both arms have an unequal-reward group (`arm_guard`) | 7 groups, max prompt 5,863, max completion 545 |
+| GRPO labels (`checks.py grpo-labels`) | Halo's `render_offline_grpo_row` and `tokenize_prompt_completions` on a real lookup history (user, assistant call, tool reply): the prompt ids hold the call, reply and the tool declaration (the function description, a field only the schema carries); the completions go through Halo's `OfflineGRPODataCollatorWithPadding` together with one extra shortened completion, and each is read back through `completion_attention_mask`: the masked ids equal the completion ids, padding is masked and holds the pad id; each completion's ids decode to the header, `<think></think>`, the final answer once, and `<|im_end|>`; no final answer in the prompt, no history in a completion | prompt 5,779 tokens, completions 22 / 534 / 539 / 537 |
 | Both GRPO arms (`param_check`) | every tensor present, shape equal, finite; some moved from V2, including routed experts; the arms differ from each other | 74 and 73 of 89 tensors moved, 48 of 48 routed experts; 74 differ between arms |
 
 What also has to hold for the script to reach those lines: SFT trains 24 steps, the best checkpoint is selected and `RELOAD_CHECK` passes, vLLM serves with the Modal app's tool and reasoning parsers, the forced `lookup` call is made, four finals are sampled per case, and both GRPO runs complete.
@@ -88,3 +88,5 @@ None of these is in the committed configs. The script derives a local copy of ea
 - Modal image builds and jobs.
 - White Circle policies and scoring.
 - Anything about model quality.
+
+Round 4 (2026-12-07): the injected rollouts get their own `rollouts_sha256` in the copied manifest (the injection edits the content on purpose; the merge still compares the file with it). The smoke merge stays `--allow-unverified` with `--cases-sha256` (a production merge takes the digest from `--release-sums`, the dataset release's `SHA256SUMS`, and needs `rollouts_sha256` in the manifest). `rl/tests/test_local_smoke_checks.py` reads `$WORK/tiny` and `$WORK/arms/CURRENT` as this script lays them out (`FT_SMOKE_WORK`, else `WORK`, default `/mnt/hdd1/halo-local/work`).

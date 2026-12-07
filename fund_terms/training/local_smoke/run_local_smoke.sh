@@ -15,6 +15,10 @@ PY="$HALO_VENV/bin/python"
 RL="$HALO/fund_terms/training/rl"
 SFT="$HALO/fund_terms/training/sft"
 CHECKS="$HALO/fund_terms/training/local_smoke/checks.py"
+# Halo refuses a non-empty output dir, and a rerun would mix old artifacts with new ones: WORK must be new or empty.
+if [ -d "$WORK" ] && [ -n "$(ls -A "$WORK")" ]; then
+  echo "WORK=$WORK is not empty; give each smoke run a new or empty directory (nothing was changed)" >&2; exit 2
+fi
 mkdir -p "$WORK/src"
 rm -f "$WORK/asserted.json"   # every assertion below appends one JSON line here; the README's "asserted" table is this file
 
@@ -98,19 +102,41 @@ with open(f"{w}/rollouts-inject.jsonl", "w") as out:
         out.write(json.dumps(r, ensure_ascii=False) + "\n")
 EOF
 
+# The injected rollouts are a smoke-only edit of the collected ones; they inherit its manifest (case file, revision,
+# export digest) so the merge below still checks all three. Only the rollout-content digest is re-recorded: the
+# injection edited the content on purpose (smoke only), and the merge still compares the file with that digest.
+cp "$WORK/rollouts.jsonl.manifest.json" "$WORK/rollouts-inject.jsonl.manifest.json"
+(cd "$RL" && "$PY" - "$WORK/rollouts-inject.jsonl" <<'EOF'
+import json, sys
+import collect_rollouts as cr
+path = sys.argv[1] + ".manifest.json"
+manifest = json.load(open(path))
+manifest["rollouts_sha256"] = cr.rollouts_digest(sys.argv[1])
+json.dump(manifest, open(path, "w"), indent=2)
+EOF
+)
+
 # 8. Fake White Circle scores, then the two matched arm files with the rendered-length check.
 (cd "$RL" && "$PY" build_groups.py prepare --rollouts "$WORK/rollouts-inject.jsonl" --out "$WORK/wc_in.jsonl")
 (cd "$RL" && "$PY" build_groups.py fake-wc --in "$WORK/wc_in.jsonl" --out "$WORK/wc_scored.jsonl" --seed 0)
+rm -rf "$WORK/arms"   # the merge refuses a directory it did not write; the smoke owns this one
 (cd "$RL" && "$PY" build_groups.py merge --rollouts "$WORK/rollouts-inject.jsonl" --cases "$WORK/prepared/train.jsonl" \
   --wc-scored "$WORK/wc_scored.jsonl" --out-dir "$WORK/arms" --group-size 4 --tokenizer "$CKPT" \
-  --max-prompt-tokens 16384 --max-completion-tokens 1024 --cases-sha256 "$CASES_SHA")
+  --max-prompt-tokens 16384 --max-completion-tokens 1024 --cases-sha256 "$CASES_SHA" --allow-unverified \
+  --export-dir "$CKPT")
+# --allow-unverified is smoke only: the case digest here comes from the file itself (a production merge takes it from
+# --release-sums, the dataset release's SHA256SUMS), while the rollout manifest and the export digest are still checked, as the collector wrote them.
+# The merge publishes generations/<id>/ under "$WORK/arms" and a CURRENT pointer; both consumers resolve it once.
+GEN=$(cd "$RL" && "$PY" -c "import sys, build_groups as b; print(b.resolve_generation(sys.argv[1])[0])" "$WORK/arms")
 # The merge report: lengths are Halo's own renderer (build_groups.halo_measurer); the guard is modal_app's, at DP=1 here.
 "$PY" - "$WORK" "$RL" <<'EOF'
 import json, sys
 sys.path.insert(0, sys.argv[2])
 import arm_guard
 w = sys.argv[1]
-report = json.load(open(f"{w}/arms/report.json"))
+import build_groups
+report = json.load(open(f"{build_groups.resolve_generation(w + '/arms')[0]}/report.json"))
+assert report["export_digest"] and report["verified"] is False  # carried from the rollout manifest; smoke merge is unverified
 assert report["kept"] > 0 and report["lengths"]["counted"] == report["kept"] and report["lengths"]["completion_cap"] == 1024
 assert report["lengths"]["max_completion_tokens_seen"] <= 1024 and report["lengths"]["max_prompt_tokens_seen"] <= 16384
 for arm in "ab":
@@ -125,11 +151,11 @@ EOF
 # 9. Offline GRPO, both arms, from the real configs through the Modal app's own pilot_spec (no warmup, no held-out
 #    split, no evaluation), plus the same local deviations.
 for arm in a b; do
-  (cd "$RL" && "$PY" - "$RL/config/grpo_arm_$arm.yaml" "$WORK" "$arm" "$CKPT" <<'EOF'
+  (cd "$RL" && "$PY" - "$RL/config/grpo_arm_$arm.yaml" "$WORK" "$arm" "$CKPT" "$GEN" <<'EOF'
 import sys, yaml, modal_app
 c = modal_app.pilot_spec(yaml.safe_load(open(sys.argv[1])))
-w, arm, ckpt = sys.argv[2], sys.argv[3], sys.argv[4]
-c.update(model_name_or_path=ckpt, expert_parallel_size=1, dataset=[f"{w}/arms/arm_{arm}.jsonl"],
+w, arm, ckpt, gen = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+c.update(model_name_or_path=ckpt, expert_parallel_size=1, dataset=[f"{gen}/arm_{arm}.jsonl"],
          gradient_accumulation_steps=2, max_prompt_length=16384, max_completion_length=1024,
          output_dir=f"{w}/grpo-{arm}", save_steps=3, dataloader_num_workers=0, attn_implementation="sdpa")
 yaml.safe_dump(c, open(f"{w}/grpo-{arm}.yaml", "w"), sort_keys=False)

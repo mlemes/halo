@@ -523,3 +523,66 @@ def test_a_report_that_hard_links_or_names_an_input_is_refused(tmp_path):
         with pytest.raises(ValueError, match="somewhere else"):
             prepare_data.prepare(source, out, FakeTokenizer(), 5, report_path=target)
         assert target.read_bytes() == before
+
+
+def test_prepare_refuses_an_output_hard_linked_to_a_differently_named_source(tmp_path):
+    import os
+
+    source = tmp_path / "source"
+    write_split(source, "train", [case("a", 1)])
+    write_split(source, "validation", [case("b", 1)])
+    out = tmp_path / "out"
+    out.mkdir()
+    os.link(source / "validation.jsonl", out / "train.jsonl")
+    before = (source / "validation.jsonl").read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="another directory|somewhere else"):
+        prepare_data.prepare(source, out, FakeTokenizer(), 5)
+    assert (source / "validation.jsonl").read_text(encoding="utf-8") == before
+
+
+def test_prepare_refuses_two_outputs_that_are_one_file(tmp_path):
+    import os
+
+    source = tmp_path / "source"
+    write_split(source, "train", [case("a", 1)])
+    write_split(source, "validation", [case("b", 1)])
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "train.jsonl").write_text("", encoding="utf-8")
+    os.link(out / "train.jsonl", out / "validation.jsonl")
+    with pytest.raises(ValueError, match="same file"):
+        prepare_data.prepare(source, out, FakeTokenizer(), 5)
+
+
+def test_prepare_records_the_longest_kept_row(tmp_path):
+    source = tmp_path / "source"
+    write_split(source, "train", [case("a", 3), case("b", 9)])
+    write_split(source, "validation", [case("c", 2)])
+    report = prepare_data.prepare(source, tmp_path / "out", FakeTokenizer(), 5)
+    assert report["longest_kept"] == 3
+
+
+def test_prepare_refuses_two_outputs_that_are_one_dangling_symlink_target(tmp_path):
+    # Both splits would be written through the same not-yet-existing file, validation overwriting train.
+    source = tmp_path / "source"
+    write_split(source, "train", [case("a", 1)])
+    write_split(source, "validation", [case("b", 1)])
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "train.jsonl").symlink_to(out / "missing.jsonl")
+    (out / "validation.jsonl").symlink_to(out / "missing.jsonl")
+    with pytest.raises(ValueError, match="same file"):
+        prepare_data.prepare(source, out, FakeTokenizer(), 5)
+    assert not (out / "missing.jsonl").exists()
+
+
+def test_prepare_refuses_a_dangling_symlink_output_that_would_create_a_protected_source(tmp_path):
+    source = tmp_path / "source"
+    write_split(source, "train", [case("a", 1)])
+    write_split(source, "validation", [case("b", 1)])
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "train.jsonl").symlink_to(source / "test.jsonl")  # absent: writing would create the held-out split
+    with pytest.raises(ValueError, match="source file|another directory"):
+        prepare_data.prepare(source, out, FakeTokenizer(), 5)
+    assert not (source / "test.jsonl").exists()

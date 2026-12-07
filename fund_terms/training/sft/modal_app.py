@@ -66,14 +66,23 @@ REPORT_REVISION_KEYS = ("source_revision", "hf_revision", "dataset_revision", "r
 SECONDS_BETWEEN_MEMORY_SAMPLES = 2.0
 
 # Runs in the container after training: validates the weight index and every shard it names, without a GPU and
-# without torch or safetensors (the safetensors header is JSON behind a u64 length; every tensor's offsets must tile
-# the payload, so a truncated shard fails here). A full reload and a forward
+# (the safetensors header is JSON behind a u64 length; every tensor's offsets must tile the payload, so a truncated
+# shard fails here). Each shard is also opened with safetensors' own ``safe_open`` on CPU, which checks every tensor's
+# dtype x shape byte size against its offsets, and its tensor names must be the header's; there is no fallback if
+# safetensors is missing, since the job runs in the Halo image that ships it. A full reload and a forward
 # pass need the 8 GPUs the job holds, so they are not part of this check.
 RELOAD_CHECK = """
 import json
+import math
 import pathlib
 import struct
 import sys
+
+from safetensors import safe_open
+
+DTYPE_BYTES = {"BOOL": 1, "U8": 1, "I8": 1, "F8_E4M3": 1, "F8_E5M2": 1, "U16": 2, "I16": 2, "F16": 2, "BF16": 2,
+               "U32": 4, "I32": 4, "F32": 4, "U64": 8, "I64": 8, "F64": 8}
+declared = {}
 
 root = pathlib.Path(sys.argv[1])
 config_path = root / "config.json"
@@ -121,6 +130,7 @@ def shard_tensor_names(path):
         if not (0 <= begin <= end <= payload):
             raise ValueError(f"{path}: tensor {name} spans bytes {begin}-{end} but the payload holds {payload}")
         spans.append((begin, end))
+        declared.setdefault(path, {})[name] = (begin, end)
     covered = 0
     for begin, end in sorted(spans):
         if begin != covered:
@@ -151,6 +161,20 @@ for shard in sorted(set(weight_map.values())):
     missing = sorted(expected - names)
     if missing:
         raise SystemExit(f"{path} is missing {len(missing)} tensors the index maps to it: {missing[:5]}")
+    try:
+        with safe_open(str(path), framework="pt", device="cpu") as handle:
+            opened = set(handle.keys())
+            for name in opened:
+                piece = handle.get_slice(name)
+                expected_bytes = DTYPE_BYTES[piece.get_dtype()] * math.prod(piece.get_shape())
+                begin, end = declared[path][name]
+                if end - begin != expected_bytes:
+                    raise ValueError(f"tensor {name} is {piece.get_dtype()}{piece.get_shape()} ({expected_bytes} bytes) "
+                                     f"but spans {end - begin}")
+    except Exception as exc:
+        raise SystemExit(f"safetensors cannot open {path}: {exc}")
+    if opened != names:
+        raise SystemExit(f"{path}: safetensors lists other tensors than its header")
     shard_tensors[shard] = len(names)
 print(json.dumps({"model_type": config.get("model_type"), "tensors": len(weight_map),
                   "shards": len(shard_tensors), "shard_tensors": shard_tensors}, sort_keys=True))
@@ -302,15 +326,19 @@ def train_config(
 def resolve_resume(run_dir: Path | str, resume: str) -> str:
     """The checkpoint directory ``--resume`` names, as an absolute path under ``run_dir``.
 
-    ``checkpoint-25`` is taken relative to the run's own directory, not to the job's working directory; a path must
-    lie inside ``run_dir``. The checkpoint has to be complete (a ``trainer_state.json`` beside its weights)."""
+    Every attempt writes its own ``<run_dir>/<attempt-id>/`` output directory, so the source is named explicitly as
+    ``<attempt-id>/checkpoint-25`` (a bare ``checkpoint-25`` directly under ``run_dir`` is still read, for runs made
+    before attempts had their own directory). It is taken relative to the run's directory, not to the job's working
+    directory; a path must lie inside ``run_dir``. The checkpoint has to be complete (a ``trainer_state.json`` beside
+    its weights)."""
     if not resume:
         return ""
     run_dir = Path(run_dir).resolve()
     path = Path(resume)
     path = (path if path.is_absolute() else run_dir / path).resolve()
-    if path.parent != run_dir or not path.name.startswith("checkpoint-") or not path.name[len("checkpoint-"):].isdigit():
-        raise ValueError(f"--resume {resume!r} must be checkpoint-<step> inside {run_dir}")
+    inside = path.parent == run_dir or (path.parent.parent == run_dir and path.parent.name not in ("", ".", ".."))
+    if not inside or not path.name.startswith("checkpoint-") or not path.name[len("checkpoint-"):].isdigit():
+        raise ValueError(f"--resume {resume!r} must be <attempt-id>/checkpoint-<step> inside {run_dir}")
     if not path.is_dir():
         raise FileNotFoundError(f"{path} does not exist; --resume continues a checkpoint of the same --run-name")
     if not (path / "trainer_state.json").is_file():
@@ -323,7 +351,10 @@ def acquire_run_lock(attempts_root: Path | str, attempt_id: str) -> Path:
 
     Two jobs on one ``--run-name`` would share ``/checkpoints/<run>``; the second finds ACTIVE and stops. The lock is
     released when the attempt ends; one left by a killed container names its attempt so it can be deleted by hand.
-    Volume writes reach another container only on ``commit``/``reload``, so this narrows the race, not closes it."""
+    Volume writes reach another container only on ``commit``/``reload``, so this narrows the race, not closes it. What
+    a lost race can no longer do is corrupt a checkpoint: each attempt trains into its own output directory, so two
+    attempts that both got past the lock write side by side and the later one is found by its RUN.json. What remains
+    is duplicated GPU time and two competing results for one run name; the operator picks one via ``--resume``."""
     attempts_root = Path(attempts_root)
     attempts_root.mkdir(parents=True, exist_ok=True)
     lock = attempts_root / "ACTIVE"
@@ -579,20 +610,151 @@ def committed_checkpoints(run_dir: Path | str) -> list[tuple[int, Path, dict]]:
     return sorted(found, key=lambda item: item[0], reverse=True)
 
 
-def select_best_checkpoint(run_dir: Path | str) -> dict:
+def resume_source(run_root: Path | str, resume: str) -> dict | None:
+    """``{"attempt_id", "step"}`` of the checkpoint a resume names (``attempt_id`` None for one directly under the
+    run's root); None for a fresh run. ``resume`` is the absolute path ``resolve_resume`` returns."""
+    if not resume:
+        return None
+    path = Path(resume)
+    return {
+        "attempt_id": None if path.parent == Path(run_root).resolve() else path.parent.name,
+        "step": int(path.name.rsplit("-", 1)[-1]),
+    }
+
+
+RESUME_IDENTITY_KEYS = ("preparation_id", "split_sha256", "hf_dataset_sha256", "max_length", "model_revision")
+
+
+def resume_identity(run_info: dict) -> dict:
+    """What an attempt was trained on: a resume or a best-checkpoint search crosses only attempts that agree on it."""
+    return {key: run_info.get(key) for key in RESUME_IDENTITY_KEYS}
+
+
+def _read_run_record(path: Path) -> dict | None:
+    try:
+        recorded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return recorded if isinstance(recorded, dict) else None
+
+
+def resolve_resume_record(attempts_root: Path | str, run_root: Path | str, source: dict) -> tuple[Path, dict] | None:
+    """Find the record of the attempt that could have written the named checkpoint. Raise on uncertain ownership."""
+    attempts_root = Path(attempts_root)
+    attempt_id = source["attempt_id"]
+    if attempt_id is not None:
+        path = attempt_dir(attempts_root, attempt_id) / "RUN.json"
+        recorded = _read_run_record(path)
+        return (path, recorded) if recorded is not None else None
+
+    run_root = Path(run_root).resolve()
+    step = source["step"]
+    candidates = []
+    uncertain = []
+    direct = run_root / "RUN.json"
+    if direct.exists():
+        recorded = _read_run_record(direct)
+        if recorded is not None and recorded.get("output_dir", str(run_root)) == str(run_root):
+            candidates.append((direct, recorded))
+        else:
+            uncertain.append(direct)
+
+    # Historical attempts saved into one shared directory. A resume at step N can only have written steps after N.
+    attempt_dirs = {path.parent for name in ("RUN.json", "config.yaml") for path in attempts_root.glob(f"*/{name}")}
+    for directory in sorted(attempt_dirs):
+        path = directory / "RUN.json"
+        recorded = _read_run_record(path)
+        if recorded is None:
+            uncertain.append(path)
+            continue
+        output_dir = recorded.get("output_dir")
+        if not isinstance(output_dir, str) or not Path(output_dir).is_absolute():
+            uncertain.append(path)
+            continue
+        if Path(output_dir).resolve() != run_root:
+            continue
+        if recorded.get("run_name") != run_root.name or recorded.get("attempt_id") != directory.name:
+            uncertain.append(path)
+            continue
+        end = recorded.get("completed_global_step")
+        if type(end) is int and end < step:
+            continue
+        resume = recorded.get("resume_from_checkpoint")
+        start = re.fullmatch(r"checkpoint-([0-9]+)", Path(resume).name) if isinstance(resume, str) and resume else None
+        if start and int(start[1]) >= step:
+            continue
+        if type(end) is not int or (resume != "" and start is None):
+            uncertain.append(path)
+            continue
+        candidates.append((path, recorded))
+
+    if uncertain or len(candidates) > 1:
+        records = ", ".join(str(path) for path in [*uncertain, *(path for path, _ in candidates)])
+        raise ValueError(f"ambiguous ownership of {run_root / f'checkpoint-{step}'} from attempt records: {records}")
+    return candidates[0] if candidates else None
+
+
+def resume_chain(attempts_root: Path | str, run_root: Path | str, source: dict | None, identity: dict | None = None) -> list[tuple]:
+    """``(checkpoint directory, highest step still on the resumed path)`` from the resume source back to the first
+    attempt, following each attempt's ``resume_source`` in its RUN.json (or, for a RUN.json that predates it, the
+    attempt its ``resume_from_checkpoint`` names). A step above an attempt's own fork step was written after the fork,
+    so it is not part of the weights a later attempt continued. With ``identity`` (``resume_identity`` of the run
+    asking), the chain stops before an attempt whose RUN.json records another preparation, split, width or base
+    revision, or none at all: its checkpoints are not candidates. A bare legacy source carries a third element for
+    the exact step it names in the shared directory."""
+    return resume_lineage(attempts_root, run_root, source, identity)[0]
+
+
+def resume_lineage(attempts_root: Path | str, run_root: Path | str, source: dict | None, identity: dict | None = None) -> tuple[list[tuple], int]:
+    """``resume_chain`` and the ``floor``: the highest step inherited from an attempt the identity check excluded
+    (0 when none). An evaluation at or below the floor was measured on weights of other data or width, so it never
+    ranks."""
+    chain, limit, seen = [], None, set()
+    while source and source["attempt_id"] not in seen:
+        attempt_id = source["attempt_id"]
+        limit = source["step"] if limit is None else min(limit, source["step"])
+        try:
+            match = resolve_resume_record(attempts_root, run_root, source)
+        except ValueError:
+            return chain, limit
+        recorded = match[1] if match else None
+        if identity is not None and (recorded is None or resume_identity(recorded) != identity):
+            return chain, limit
+        entry = (Path(run_root) / attempt_id if attempt_id else Path(run_root), limit)
+        chain.append(entry if attempt_id else (*entry, source["step"]))
+        if attempt_id is None:
+            # A shared legacy directory can identify only the checkpoint named at the fork.
+            break
+        seen.add(attempt_id)
+        if recorded is None:
+            break
+        source = recorded.get("resume_source")
+        if source is None and "resume_source" not in recorded and recorded.get("resume_from_checkpoint"):
+            source = resume_source(run_root, recorded["resume_from_checkpoint"])
+    return chain, 0
+
+
+def select_best_checkpoint(run_dir: Path | str, ancestors: tuple | list = (), floor: int = 0) -> dict:
     """The lowest finite evaluation loss Halo logged, and the checkpoint that holds those weights.
 
     Selection happens here, after the run: Halo refuses ``load_best_model_at_end`` for a merged EP LoRA checkpoint
     (halo/trainers/construction/trainer_rules.py, halo/checkpoint/parallel/resume_weights.py), so the trainer keeps
     the last step and this reads ``eval_loss`` out of the newest complete ``trainer_state.json``. A NaN or infinite
     loss never wins; with no finite loss at all ``best_step`` is None and the caller must fail the run.
+
+    A resumed attempt writes its own directory but carries the evaluation history of the attempt it continued, so the
+    best step may be a checkpoint of an earlier attempt: ``ancestors`` is ``resume_chain``'s ``(directory, highest
+    step)`` list, nearest first. The exact legacy source step, when present, also bounds the inherited evaluations.
     """
     run_dir = Path(run_dir)
     complete = committed_checkpoints(run_dir)
     if not complete:
         return {"best_step": None, "best_checkpoint": None, "reason": f"no complete checkpoint-* under {run_dir}"}
     last = complete[0][1]
-    losses = eval_loss_history(complete[0][2].get("log_history"))
+    for _, highest, *exact in ancestors:
+        if exact:
+            floor = max(floor, min(highest, exact[0] - 1))
+    losses = {step: loss for step, loss in eval_loss_history(complete[0][2].get("log_history")).items() if step > floor}
     if not losses:
         return {
             "best_step": None,
@@ -602,12 +764,22 @@ def select_best_checkpoint(run_dir: Path | str) -> dict:
         }
     best_step = min(losses, key=lambda step: (losses[step], step))
     saved = {step for step, _, _ in complete}
+    best_path = run_dir / f"checkpoint-{best_step}"
+    if best_step not in saved:
+        for other, highest, *exact in ancestors:
+            if exact and best_step != exact[0]:
+                continue
+            candidate = Path(other) / f"checkpoint-{best_step}"
+            if best_step <= highest and any(path == candidate for _, path, _ in committed_checkpoints(other)):
+                saved.add(best_step)
+                best_path = candidate
+                break
     result = {
         "best_step": best_step,
         "best_eval_loss": losses[best_step],
         "eval_loss_by_step": {str(step): loss for step, loss in sorted(losses.items())},
         "saved_steps": sorted(saved),
-        "best_checkpoint": str(run_dir / f"checkpoint-{best_step}") if best_step in saved else None,
+        "best_checkpoint": str(best_path) if best_step in saved else None,
     }
     if result["best_checkpoint"] is None:
         result["reason"] = (
@@ -645,21 +817,34 @@ def efficiency_summary(history: list | None = None, console_log: str | None = No
     ``avg_cluster_tokens_per_second``. The callback skips the first two completed steps as warm-up, so a shorter run
     logs nothing. ``history`` is still honoured for a Halo that does write them there.
     """
-    entries = [entry for entry in history or [] if isinstance(entry, dict) and "avg_tokens_per_second" in entry]
+    # A summary record (train_runtime) repeats the last step, and a record without a step cannot be told from another.
+    entries = [entry for entry in history or [] if isinstance(entry, dict) and "avg_tokens_per_second" in entry
+               and "train_runtime" not in entry and "step" in entry]
     if entries:
         last = {name: entries[-1].get(key) for name, key in _CONSOLE_METRICS.items() if key in entries[-1]}
         where = "trainer_state.json log_history"
-        count = len(entries)
+        count = len({entry["step"] for entry in entries})
     else:
-        last, count = {}, 0
+        last, steps = {}, set()
+        number = r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
         for line in (console_log or "").splitlines():
+            if "train_runtime" in line:  # the end-of-training summary repeats the last step; it is no step
+                continue
+            # A step is keyed by its epoch; a line without one cannot be told from another, so it is not read.
+            epoch = re.search(rf"[\'\"]epoch[\'\"]\s*:\s*[\'\"]?({number})[\'\"]?", line)
+            if not epoch:
+                continue
             found = {}
             for name, key in _CONSOLE_METRICS.items():
-                match = re.search(rf"[\'\"]{key}[\'\"]\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", line)
+                # HF's console callback prints floats as quoted strings ('avg_tokens_per_second': '512.5'); a bare
+                # number is accepted too, and scientific notation ('4.1e+03') in either.
+                match = re.search(rf"[\'\"]{key}[\'\"]\s*:\s*[\'\"]?({number})[\'\"]?", line)
                 if match:
                     found[name] = float(match.group(1))
             if "tokens_per_second_per_gpu" in found:
-                last, count = found, count + 1
+                last = found
+                steps.add(float(epoch.group(1)))
+        count = len(steps)
         where = "torchrun console log"
     if not last:
         return {
@@ -693,8 +878,18 @@ def sequence_width_check(report: dict, max_length: int, per_device_batch_size: i
     measured = (report.get("report") or {}).get("overall") or {}
     dropped = report.get("dropped") or {}
     dropped_rows = sum(len(rows) for rows in dropped.values())
-    longest = measured.get("max")
-    if dropped_rows == 0 and isinstance(longest, int) and longest > max_length:
+    # Every retained row goes to Halo, dropped rows or not: prepare_data records the longest retained one. A report
+    # without it is refused when rows were dropped (the overall maximum could be a dropped row); with nothing dropped
+    # the overall maximum is the longest retained row.
+    longest = report.get("longest_kept")
+    if longest is None:
+        if dropped_rows:
+            raise ValueError(
+                "the preparation report records no longest_kept although rows were dropped, so the widest retained "
+                f"row is unknown; rerun `--stage size --max-length {max_length}` to prepare it again."
+            )
+        longest = measured.get("max")
+    if isinstance(longest, int) and longest > max_length:
         raise ValueError(
             f"the prepared rows reach {longest} tokens but max_length is {max_length}: Halo would pack a wider row "
             f"than the run declares, and the trial would end with no measurement; rerun "
@@ -857,25 +1052,52 @@ def train(max_length: int, run_name: str, resume: str = "") -> dict:
 
     info = prepared_dataset_info(max_length, exact=True)
     prepared = info["hf_dataset"]
-    run_dir = Path("/checkpoints") / run_name
+    run_root = Path("/checkpoints") / run_name
     attempt_id = new_attempt_id()
     # Claim the run name first (see acquire_run_lock), after pulling in what other containers committed.
     checkpoints.reload()
     lock = acquire_run_lock(ATTEMPTS_DIR / run_name, attempt_id)
     checkpoints.commit()
     try:
-        return _train_locked(max_length, run_name, resume, info, prepared, run_dir, attempt_id)
+        return _train_locked(max_length, run_name, resume, info, prepared, run_root, attempt_id)
     finally:
         release_run_lock(lock)
         checkpoints.commit()
 
 
-def _train_locked(max_length, run_name, resume, info, prepared, run_dir, attempt_id) -> dict:
-    # Halo's output_dir is written by Halo alone: it starts absent or empty, and every file of ours lives in the
-    # attempt directory beside it.
-    resume = resolve_resume(run_dir, resume)
-    require_empty_output_dir(run_dir, resume)
-    attempt = attempt_dir(ATTEMPTS_DIR / run_name, attempt_id)
+def _train_locked(max_length, run_name, resume, info, prepared, run_root, attempt_id) -> dict:
+    # Halo's output_dir is written by Halo alone: it is this attempt's own directory under the run's root, so it starts
+    # absent, and a second attempt (or one that lost the lock race) never writes into another's checkpoints. A resume
+    # names its source explicitly (<attempt-id>/checkpoint-<step>) and still trains into the new directory.
+    run_root = Path(run_root)
+    resume = resolve_resume(run_root, resume)
+    run_dir = run_root / attempt_id
+    require_empty_output_dir(run_dir)
+    attempts_root = ATTEMPTS_DIR / run_name
+    attempt = attempt_dir(attempts_root, attempt_id)
+    source = resume_source(run_root, resume)
+    identity = {
+        "preparation_id": info["preparation_id"],
+        "split_sha256": info["split_sha256"],
+        "hf_dataset_sha256": info["hf_dataset_sha256"],
+        "max_length": max_length,
+        "model_revision": MODEL_REVISION,
+    }
+    if source:
+        match = resolve_resume_record(attempts_root, run_root, source)
+        if match is None:
+            raise ValueError(f"--resume {resume!r} has no RUN.json establishing checkpoint ownership")
+        record, recorded = match
+        recorded_identity = resume_identity(recorded)
+        differs = [key for key in identity if recorded_identity[key] != identity[key]]
+        if differs:
+            owner = f"attempt {source['attempt_id']}" if source["attempt_id"] else str(record)
+            raise ValueError(f"--resume {resume!r}: {owner} was made with another {', '.join(differs)}")
+        if source["attempt_id"] is None:
+            state = read_trainer_state(Path(resume))
+            step = state.get("global_step") if isinstance(state, dict) else None
+            if type(step) is not int or step != source["step"]:
+                raise ValueError(f"--resume {resume!r} has no matching global_step in trainer_state.json")
     config = train_config(_config_path(), prepared, max_length, run_name, run_dir, resume)
     config_path = _write_config(attempt / "config.yaml", config)
 
@@ -887,14 +1109,13 @@ def _train_locked(max_length, run_name, resume, info, prepared, run_dir, attempt
         "seed": config.get("seed", 0),
         "dataset_revision": DATASET_REVISION,
         "source_revision": info["source_revision"],
-        "preparation_id": info["preparation_id"],
-        "split_sha256": info["split_sha256"],
-        "hf_dataset_sha256": info["hf_dataset_sha256"],
-        "model_revision": MODEL_REVISION,
-        "max_length": max_length,
+        **identity,
         "run_name": run_name,
         "output_dir": str(run_dir),
+        "run_root": str(run_root),
         "resume_from_checkpoint": resume,
+        # Which attempt and step this one forked from: the best-checkpoint search follows these back, nothing else.
+        "resume_source": source,
         "image": HALO_IMAGE,
         # Resolving the tag to a digest needs the registry API, which the container does not get to call.
         "image_digest": "unavailable",
@@ -905,12 +1126,18 @@ def _train_locked(max_length, run_name, resume, info, prepared, run_dir, attempt
         # Selection is outside the trainer: Halo refuses load_best_model_at_end for a merged EP LoRA checkpoint, so
         # the last weights are what the run ends with and the best eval step is read from trainer_state.json here.
     }
+    # Written before training too: an attempt killed with its container still has its resume chain on record.
+    (attempt / "RUN.json").write_text(json.dumps(run_info, indent=2, sort_keys=True), encoding="utf-8")
     try:
         _run_torchrun(config_path)
-        best = select_best_checkpoint(run_dir)
+        chain, floor = resume_lineage(attempts_root, run_root, source, identity=identity)
+        best = select_best_checkpoint(run_dir, ancestors=chain, floor=floor)
         run_info["best_checkpoint"] = best
-        if best["best_step"] is None:
-            raise RuntimeError(f"training ended but no checkpoint can be selected: {best['reason']}")
+        # The run completes only with a committed checkpoint that holds the best weights: a best step that rotated
+        # away leaves nothing to publish.
+        if best["best_step"] is None or best["best_checkpoint"] is None:
+            run_info["failure"] = f"training ended but no checkpoint can be selected: {best['reason']}"
+            raise RuntimeError(run_info["failure"])
         run_info["completed"] = True
     finally:
         step = last_global_step(run_dir)

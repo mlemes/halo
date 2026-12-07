@@ -204,6 +204,11 @@ def test_run_resumes_partial_file(tmp_path, mock_server):
     cr.run(cp, out, n_cases=3, **kw)
     lines = out.read_text().splitlines()
     out.write_text(lines[0] + "\n")
+    # what a run killed mid-way leaves: the digest is only recorded when a run ends (a digest that no longer matches the
+    # rows is refused, tests/test_round5.py)
+    manifest = Path(f"{out}.manifest.json")
+    recorded = json.loads(manifest.read_text())
+    manifest.write_text(json.dumps({k: v for k, v in recorded.items() if k not in cr.MUTABLE_MANIFEST_KEYS}))
     res = cr.run(cp, out, n_cases=3, **kw)
     assert res["done_before"] == 1 and res["written"] == 2
     assert len(read_jsonl(out)) == 3
@@ -453,3 +458,45 @@ def test_pinned_case_file_digest_is_enforced_and_recorded(tmp_path, mock_server)
     cr.run(cp, out, **run_kwargs(mock_server, n_cases=1, cases_sha256=cr.file_sha256(cp)))
     manifest = json.loads(Path(f"{out}.manifest.json").read_text(encoding="utf-8"))
     assert manifest["cases_sha256"] == cr.file_sha256(cp)
+
+
+# ------------------------------------------------------------------ round 3 (H5): the export digest hashes every byte
+
+
+def test_export_digest_changes_when_one_byte_of_a_large_shard_changes(tmp_path):
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "tokenizer.json").write_text("{}", encoding="utf-8")
+    shard = export / "model-00001-of-00001.safetensors"
+    shard.write_bytes(b"\0" * (17 * 1024 * 1024))
+    (export / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": shard.name}}), encoding="utf-8"
+    )
+    before = cr.export_digest(export)
+    with shard.open("r+b") as handle:
+        handle.seek(16 * 1024 * 1024 + 5)
+        handle.write(b"\1")
+    assert cr.export_digest(export) != before
+
+
+def test_export_digest_refuses_an_index_naming_a_missing_shard(tmp_path):
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "model-00001-of-00002.safetensors"}}), encoding="utf-8"
+    )
+    with pytest.raises(FileNotFoundError, match="model-00001-of-00002"):
+        cr.export_digest(export)
+
+
+def test_check_export_compares_the_recorded_digest_with_the_directory(tmp_path):
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "config.json").write_text("{}", encoding="utf-8")
+    recorded = cr.export_digest(export)
+    cr.check_export(recorded, export)
+    (export / "config.json").write_text('{"a": 1}', encoding="utf-8")
+    with pytest.raises(cr.ManifestMismatch, match="export"):
+        cr.check_export(recorded, export)
+    with pytest.raises(cr.ManifestMismatch, match="no export digest"):
+        cr.check_export(None, export)

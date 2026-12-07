@@ -14,22 +14,49 @@ Both arms train on identical prompts and completions; only `rewards` differs.
 | File | Role |
 |---|---|
 | `lookup_tool.py` | Read-only `lookup` over one case packet: `{"id"}` resolves a provision of the regulatory context to its rule text and source; `{"quote"}` searches the case document for a verbatim quote (whitespace/NFKC-normalized, at least 12 characters) and returns the original passage (every blank-line block the quote touches), location (paragraph, paragraph_end, line, char range) and document source, or `not_found`. The prompt's trailing `Review date:` line is not document text and is not searchable. Document clauses are not tag-indexed: real filings are raw Markdown and gold clause IDs are free slugs absent from the prompt. The SFT/eval prompt is unchanged. |
-| `collect_rollouts.py` | Against any OpenAI-compatible endpoint: forced lookup turn (temperature 0), then 4 separate final reviews from the same history. Stratified train-only selection (clean / conflict / missing_evidence), resumable, failures to `<out>.errors.jsonl`. |
-| `task_score.py` | Strict finding F1 on `fteval.matching` (imported, not edited), over grounded predictions only: clause ID, evidence (a conflict needs some; quoted evidence must be in the prompt), a conflict's `current_span` verbatim in the prompt plus a different `replacement_span` (empty = deletion), a missing-evidence finding's question. A pair then scores only if it also passes per-pair meaning checks before assignment: same locus (the quoted span overlaps the gold clause span), evidence overlapping the gold evidence, an edit that adds most of what the gold adds (or only deletes, if the gold only deletes), does not reintroduce the gold span and is not another clause's text; a question shares content words with the gold question or names its provision/document. Other wording of the same fix still scores; an opposite or worsening edit and an unrelated question do not. An ungrounded finding counts as a prediction but cannot match. Invalid JSON, malformed shapes or wrong `overall` = 0 (never raises); both empty and verdict agrees = 1. Measured on a 1-in-25 sample of the train split: the gold answer matches itself for 804 of 806 gold findings. |
-| `build_groups.py` | `prepare` (rows for `score_offline_grpo.py`), `merge` (`arm_a.jsonl`, `arm_b.jsonl`, `report.json`), `fake-wc` (offline test helper). Drops a group with a missing score from both arms and reports equal-reward groups. `merge` measures prompt and completion tokens with Halo's own renderer (`halo_measurer`), requires the pinned train-file digest (`--cases-sha256`) and publishes the pair atomically. |
+| `collect_rollouts.py` | `export_digest`: relative path, size and streamed sha256 of every file of the export (weight shards and tokenizer included; an index naming a missing shard is refused); `check_export` compares a recorded digest with a directory. Against any OpenAI-compatible endpoint: forced lookup turn (temperature 0), then 4 separate final reviews from the same history. Stratified train-only selection (clean / conflict / missing_evidence), resumable, failures to `<out>.errors.jsonl`. |
+| `task_score.py` | Strict finding F1 on `fteval.matching` (imported, not edited), over grounded predictions only: clause ID, evidence (a conflict needs some; every quoted entry must occur verbatim in the prompt, whitespace-normalized, `<br>` = space; no word-overlap branch), a conflict's `current_span` verbatim in the prompt plus a different `replacement_span` (empty = deletion), a missing-evidence finding's question. A pair then scores only if it passes exact per-pair checks before assignment. **Edit facts (round 4):** quantity facts `(comparator, signed Decimal, unit)` and negation facts `(negator, next content word)` are extracted from the current and the replacement span (digits, `25.000`/`25,000`, `%`/percent/por cento, currency, compound number words `ninety-nine`/`noventa e nove`/`dois mil e vinte e seis` as one value, `10 (dez)` restated once, `-40%` signed, `50 or more` = `at least 50`); the facts the edit adds and removes must equal the gold edit's, so a retained fact (a 2026 deadline) that a prediction changes is an added and a removed fact the gold does not have. Exception: a gold quantity with no comparator (`two percent`) is also met by `no more than two percent`; a gold bound (`fewer than 99`) is met by that bound only. Negation is language-specific: Portuguese `não/nem/sem/nenhum/nunca`, English `not/never/nor/without/no longer`, and `no` only as an English determiner (the language is the prompt's: `[DOCUMENTO]` = Portuguese), so `no Brasil` is not a negation. **Round 5:** the facts are read on the source clause: the gold current span is located in the filing, its sentence (cut at line breaks and HTML table/cell/row tags) takes the gold edit and the predicted edit, and the facts the two edits add and remove are compared, so a bare `40%` keeps the clause's `up to` and `45` -> `40` equals `45%` -> `40%` (the span's own facts when a span cannot be placed). Portuguese linking verbs (`sejam`, `são`, `for`, `esteja`...) and English `was/were` are skipped when binding a negation; a day count keeps `business` (`business`/`working` days, `dias úteis`) apart from calendar days (`calendar`, `corridos` and no qualifier are the same); `40 (quarenta por cento)` keeps `%`; the evidence window is the sentence, cut at the paragraph or table cell. Also: same locus, an edit that adds most of what the gold adds, does not reintroduce the gold span, is not another clause's text. **Evidence:** a recognized ID (the gold's evidence slugs and clause ID, or the filing's own `[c-1]` clause line at the gold locus), or an exact contiguous filing passage of at least 40 characters overlapping the gold locus; when the gold locus cannot be resolved in the filing, IDs only. **Question:** at least 50% of the gold question's content terms (EN+PT stopwords and provision IDs removed, light stem). Invalid JSON, malformed shapes or wrong `overall` = 0; an exception while scoring one completion scores it 0 and is counted (`task_score_safe`, `report.scoring_errors`), never aborting the merge. Both empty and verdict agrees = 1. Gold self-score: see below. |
+| `build_groups.py` | `prepare` (rows for `score_offline_grpo.py`), `merge` (`arm_a.jsonl`, `arm_b.jsonl`, `report.json`), `fake-wc` (offline test helper). Drops a group with a missing score from both arms and reports equal-reward groups. `merge` measures prompt and completion tokens with Halo's own renderer (`halo_measurer`). A production merge needs `--release-sums <SHA256SUMS>` (the dataset release's own file, the Hub snapshot `sft/prepare_data.py` verifies against; the expected train digest is its `train.jsonl` entry, never derived from the file being uploaded), the rollouts' `.manifest.json` (with `--revision`, the export digest and `rollouts_sha256`, the collector's digest of the rollouts' content, recomputed and compared) and `--export-dir` (its digest is recomputed and compared); `--allow-unverified` (smoke only) accepts a bare `--cases-sha256` and no manifest, but a manifest that exists is still checked. It publishes into an owned groups root: `generations/<id>/{arm_a.jsonl,arm_b.jsonl,report.json}` (immutable, content-addressed) plus one `CURRENT` pointer replaced atomically, and refuses a directory holding files it did not write (`.ft-rl-groups` marker). A re-merge of an existing id compares the staged files' hashes with the existing ones and refuses a mismatch. `build_groups.resolve_generation(root)` returns the generation once, after checking the files against the pointer's digests and recomputing the content-derived id (also for a generation directory read directly). The report carries `revision`, `export_digest`, `generation`, `verified`, `scoring_errors`. |
 | `config/whitecircle_policies.json` | Three policies (invented clause/citation; lookup claimed after a miss; approval with an unresolved required fact). **Not created yet.** |
 | `config/score_wc.yaml` | `whitecircle` term, `view: full`; environment and policy IDs are placeholders. |
 | `config/grpo_arm_a.yaml`, `grpo_arm_b.yaml` | Adapted from the Nemotron 3.5 Lightning EP8 offline recipe; differ only in `dataset`, `output_dir`, `run_name`. Same seed 1234. `model_name_or_path` and `max_prompt_length` are placeholders. |
-| `modal_app.py` | App `ft-rl`: `rollouts` (GPU, vLLM), `score` (CPU on the released Halo image, Secret `whitecircle`), `train` (H200:8, `public.ecr.aws/whitecircle/halo:hopper-1.3.0`). Written, never deployed. |
-| `arm_guard.py`, `param_check.py` | The worst-case guard that an arm still has an unequal-reward group after Halo's holdout split and DP-rank trimming; the tensor-by-tensor checkpoint comparison (missing key, shape, finite, changed) the train step runs against the V2 export. |
-| `transcripts.py`, `wc_cache.py` | One hash for a full history (prompt incl. lookup turn + ordered finals) used to match White Circle rows; the scoring cache (key = transcript hash + policy config) so a retry scores only unresolved rows, and a guard that parses `score_wc.yaml` (only `environment_id` and policy ids are checked for placeholders) and refuses a wrong policy count or an unconfirmed active-policy count. The cache is per completion, so partial scorer output (Halo drops completions it cannot score) combines across retries. |
+| `modal_app.py` | App `ft-rl`: `rollouts` (GPU, vLLM), `score` (CPU on the released Halo image, Secret `whitecircle`; reads `/vol/rl/cases/SHA256SUMS` and returns the generation directory), `train` (H200:8, `public.ecr.aws/whitecircle/halo:hopper-1.3.0`; requires `verified: true` in the report, resolves the generation once, checks the report's export digest against `/vol/checkpoints/v2-export`, runs the arm guard, then trains into a fresh `runs/grpo-arm-<arm>/attempt-<time>-<id>/` directory: Halo's `output_dir` is `<attempt>/out` (Halo creates it; Halo aborts on a non-empty `output_dir`), and `generation.json` sits beside it in `<attempt>/`, written only after the guard passes, getting the checkpoint's path (`out/checkpoint-N`) after the run; helpers in `train_attempt.py`). `--arm both` trains a then b from one resolved generation; `--generation <id>` pins it for a single arm. Written, never deployed. |
+| `arm_guard.py`, `param_check.py` | The guard that an arm still has an unequal-reward group after Halo's holdout split and DP-rank trimming, modelled on `MultiGroupSampler` (contiguous per-rank blocks, each rank cut to the smallest rank's batches) and `_z_norm` (an unequal group has at least two rows with a nonzero advantage): a group is lost only when every such row can fall among the dropped rows of the ranks it overlaps (`max_groups_removable`, checked against brute force). 7 groups of 4 on 8 ranks with one unequal group trains; 9 groups on 8 ranks may not. Also the index-aware (`weight_map`, else `model.safetensors`) tensor comparison; the train step runs it (missing key, shape, finite, changed) against the V2 export. |
+| `transcripts.py`, `wc_cache.py` | One hash for a full history (prompt incl. lookup turn + ordered finals) used to match White Circle rows; the scoring cache (key = transcript hash + policy config) so a retry scores only unresolved rows, and a guard that parses `score_wc.yaml` (only `environment_id` and policy ids are checked for placeholders) and refuses a wrong policy count or an unconfirmed active-policy count. The cache is per completion, so partial scorer output (Halo drops completions it cannot score) combines across retries; lines carry `v: 2` (round-2 `{key,row}` lines are refused with a message, unversioned `{key,reward}` lines are read), and per-completion lists the scorer writes beside `rewards` are emitted by `assemble` aligned with the completions. Halo's offline scorer (`halo/entrypoints/offline_reward_scoring.py:68`) reduces every term to one weighted scalar per completion and writes only `rewards`, so the per-policy pass/fail and usage are discarded before our code sees them. **Known limit (M4), not patched:** arm B's reward is the aggregate pass fraction over the active policies; per-policy rates of the rollouts are not in the cache. Use the [per-policy scoring pass](#per-policy-scoring) to measure one policy over the same rollouts. The `fteval` White Circle stage reports the mean policy score of the evaluated model on eval cases. A per-policy breakdown in one pass stays **open** (it needs the scorer to write the per-term values). |
 | `tests/`, `helper_tests/` | Offline tests incl. an end-to-end run with a mock endpoint. |
+
+## Gold self-score
+
+The gold answer scored as the prediction, per gold finding (one-finding gold, same verdict), 2026-12-07. Seeded sample: `random.Random(0).sample` of 800 train cases (1,922 findings; the round-3 sample of 1,848 findings used another draw) and all 1,362 validation cases (6,746 findings):
+
+| Split | Before round 3 | After round 3 (round-3 scorer) | After round 4 (exact facts) |
+|---|---|---|---|
+| train, round-3 draw (1,848 findings) | 1656 (89.6%) | 1799 (97.4%) | not rerun on that draw |
+| train, `Random(0)` draw (1,922 findings) | | 1855 (96.51%) | 1855 (96.51%) |
+| validation (6,746 findings) | 6490 (96.2%) | 6729 (99.75%) | 6729 (99.75%) |
+
+After round 5 (clause-based facts, same `Random(0)` 800-case draw and all validation cases): train 1855 (96.51%), validation 6729 (99.75%), whole-case 689 of 743 and 1328 of 1345; the failing sets are identical to round 4 (67 train, 17 validation, no new failure, none fixed).
+
+Run the current scorer against the original dataset release from the checkout root. The script scores all validation
+cases and the same `Random(0)` sample of 800 train rows in release order.
+
+```bash
+python3 fund_terms/training/rl/gold_self_score.py /path/to/dataset-release
+```
+
+Whole-case, round 4: validation 1328 of 1345 cases with findings, train draw 689 of 743, identical to the round-3 scorer. No gold that passed before fails now (the same 67 train and 17 validation findings fail, set-equal). The first exact-facts version lost 40 validation and 51 train golds: `10 (dez) anos` states a number twice and the facts of the gold were not equal to themselves, and a gold quantity with no comparator was matched against its own `no more than` form; both are fixed (the restated number is kept once; the bare-quantity exception is per fact).
+
+Adversarial answers, round-3 scorer -> round 4 (synthetic filing in `tests/test_task_score_round4.py`, the fixture case 5 for round 3): changed retained deadline 2026 -> 2027 `1.0 -> 0.0`; prediction `40%` for gold `-40%` `1.0 -> 0.0`; `at least 60 shares`, `50 dollars` and `2027` against a gold that keeps 50 shares and 2026 `1.0 -> 0.0`; `ninety-nine` for gold `99` `0.0 -> 1.0`; a 309-digit numeral `OverflowError -> 1.0` (value) and a failing completion `0.0`, counted. Already 0 before this round on these constructions (they hold now): `at most 50`/`at most 60 shares`/`at most 50 dollars` against `at least 50`, PT `no Brasil` not a negation, `shares worth than less` evidence, website question for a deduction question. Round 3's list (`no fewer than 99 shares` 0.0, `less than 99 shares` 1.0, fabricated clause with evidence `a` 0.0, weather question 0.0) is unchanged.
+
+Whole-case (all findings together): validation 1216 -> 1328 of 1345 cases with findings (90.4% -> 98.7%), train sample 605 -> 694 of 734 (82.4% -> 94.6%). The earlier "804 of 806" came from a 1-in-25 sample that did not show these failures. What was wrong with the scorer: multi-word gold evidence IDs (`REMUNERAÇÃO/Taxa Global`, `Capítulo VI`) were treated as quotes missing from the prompt (now the case's own IDs are recognized), and `<br>` in a gold span against a line break in the prompt (now read as whitespace). Still below 1.0 (17 validation, 47 train findings): the gold `current_span` is not a verbatim stretch of the document (two PDF columns interleaved in the prompt, or a span cut mid-word), so no prediction that quotes the document can match it; and 2 train findings with `current_span` `$[]`, which `fteval.matching` tokenizes to nothing. These are dataset defects, not scorer ones.
+
+Adversarial answers on fixture case 5 (`eval/fixtures/cases.jsonl`, gold `fewer than 99 shares`): `no fewer than 99 shares` 1.0 -> 0.0; the equivalent `less than 99 shares` 0.0 -> 1.0 (0.75 -> 1.0 in the full four-finding case); fabricated clause with evidence `["a"]` 1.0 -> 0.0; `What is the weather under sec-23c-3-b-1?` 1.0 -> 0.0.
 
 ## Offline checks
 
 ```bash
-cd fund_terms/training/rl && python3 -m pytest tests helper_tests -q     # 231 passed on 2026-12-07
-python3 -m py_compile modal_app.py
+python3 -m pytest fund_terms/training/rl -q
+python3 -m py_compile fund_terms/training/rl/modal_app.py
 ```
 
 ## Pilot: 8 train prompts x 4 reviews
@@ -37,31 +64,53 @@ python3 -m py_compile modal_app.py
 Preconditions (not done): V2 export on Volume `ft-rl` at `checkpoints/v2-export`; White Circle environment created, policies created from `config/whitecircle_policies.json`, IDs pasted into `config/score_wc.yaml`; Modal Secret `whitecircle`. For a one-policy 32-check pilot deactivate the other policies **in the White Circle environment** (the scorer sends every active policy whatever `score_wc.yaml` lists), trim `policies:` to the one id and pass `--policies 1 --active-policies 1`. `--active-policies` is your confirmation of the server side, and the score step refuses to run without it.
 
 ```bash
+SNAPSHOT=/path/to/dataset-release
+REVISION=v2-export-commit-or-hash
+(cd "$SNAPSHOT" && sha256sum -c --ignore-missing SHA256SUMS)
 modal volume create ft-rl
-modal volume put ft-rl <train.jsonl> rl/cases/train.jsonl
-SHA=$(sha256sum <train.jsonl> | cut -d' ' -f1)   # the pinned train file
-modal run fund_terms/training/rl/modal_app.py --step rollouts --pilot --revision <v2-export-commit-or-hash> --cases-sha256 $SHA
-modal run fund_terms/training/rl/modal_app.py --step score --pilot --policies 1 --active-policies 1 --cases-sha256 $SHA
-modal run fund_terms/training/rl/modal_app.py --step train --arm a --pilot
-modal run fund_terms/training/rl/modal_app.py --step train --arm b --pilot
+modal volume put ft-rl "$SNAPSHOT/train.jsonl" rl/cases/train.jsonl
+modal volume put ft-rl "$SNAPSHOT/SHA256SUMS" rl/cases/SHA256SUMS
+SHA=$(awk '$2 == "train.jsonl" || $2 == "*train.jsonl" {print $1}' "$SNAPSHOT/SHA256SUMS")
+modal run fund_terms/training/rl/modal_app.py --step rollouts --pilot --revision "$REVISION" --cases-sha256 "$SHA"
+modal run fund_terms/training/rl/modal_app.py --step score --pilot --policies 1 --active-policies 1 --cases-sha256 "$SHA"
+modal run fund_terms/training/rl/modal_app.py --step train --arm both --pilot
 ```
 
-The same steps by hand, inside the containers:
+Use the pinned dataset release and its own `SHA256SUMS`. Set `REVISION` to the immutable V2 export commit or hash.
+
+For manual collection and scoring, run these commands from the checkout root inside the containers with `SHA` and `REVISION` set as above.
 
 ```bash
-python collect_rollouts.py --cases /vol/rl/cases/train.jsonl --out /vol/rl/rollouts/pilot.jsonl \
+python fund_terms/training/rl/collect_rollouts.py --cases /vol/rl/cases/train.jsonl --out /vol/rl/rollouts/pilot.jsonl \
   --base-url http://127.0.0.1:8000/v1 --model v2-export --n-cases 8 --seed 1234 --group-size 4 \
-  --revision <v2-export-commit-or-hash> --model-dir /vol/checkpoints/v2-export --cases-sha256 $SHA
-python build_groups.py prepare --rollouts /vol/rl/rollouts/pilot.jsonl --out /vol/rl/unscored/pilot.jsonl
+  --revision "$REVISION" --model-dir /vol/checkpoints/v2-export --cases-sha256 "$SHA"
+python fund_terms/training/rl/build_groups.py prepare --rollouts /vol/rl/rollouts/pilot.jsonl --out /vol/rl/unscored/pilot.jsonl
+mkdir -p /vol/rl/wc
 python scripts/before_training/score_offline_grpo.py fund_terms/training/rl/config/score_wc.yaml \
   --input /vol/rl/unscored/pilot.jsonl --output /vol/rl/wc/pilot.jsonl
-python build_groups.py merge --rollouts /vol/rl/rollouts/pilot.jsonl --cases /vol/rl/cases/train.jsonl \
+python fund_terms/training/rl/build_groups.py merge --rollouts /vol/rl/rollouts/pilot.jsonl --cases /vol/rl/cases/train.jsonl \
   --wc-scored /vol/rl/wc/pilot.jsonl --out-dir /vol/rl/groups/pilot \
   --group-size 4 --tokenizer /vol/checkpoints/v2-export --max-prompt-tokens 131072 --max-completion-tokens 6144 \
-  --cases-sha256 $SHA
+  --release-sums /vol/rl/cases/SHA256SUMS --export-dir /vol/checkpoints/v2-export
 ```
 
-Read `report.json` first (kept groups, drops by reason, equal-reward groups per arm). The pilot checks that the scorer sees the tool call and reply, separates a truthful answer from a fabricated one, copes with real prompt length, and that the GRPO step trains the right tokens.
+Follow `CURRENT` to `generations/<id>/report.json` for group counts, drop reasons and equal-reward groups per arm.
+The pilot lets you check whether White Circle sees the lookup transcript and catches unsupported claims. You can also
+check the rendered prompt lengths and verify that the GRPO loss applies to the completion.
+
+## Per-policy scoring
+
+Activate one policy in the White Circle environment and list its ID in `config/score_wc.yaml`. Use the tag of the
+existing rollouts with `--rollouts-tag` and choose a distinct `--tag` for each policy's scores, cache and groups.
+If you omit `--rollouts-tag`, the scoring step reads rollouts named by `--tag`.
+
+```bash
+modal run fund_terms/training/rl/modal_app.py --step score --pilot \
+  --rollouts-tag pilot --tag policy-invented-citation --policies 1 --active-policies 1 --cases-sha256 "$SHA"
+```
+
+The `rewards` in `/vol/rl/wc/policy-invented-citation.jsonl` give that policy's scores for the completions White Circle
+processed. For a full run, pass the original rollout job's `--n-cases` and `--group-size` in place of `--pilot`.
 
 ## Open problems
 
@@ -98,3 +147,27 @@ Read `report.json` first (kept groups, drops by reason, equal-reward groups per 
 Still needs a real run: Modal image build and vLLM tool parsing, White Circle scoring and policy calibration, the parameter-change check below, GPU memory at the prompt cap.
 
 **Parameter-change check (pilot, GPU):** automated. After `torchrun`, `train` compares the newest `checkpoint-*` with the V2 export tensor by tensor (`param_check.require_change`) and exits non-zero on a missing key, a changed shape, a non-finite tensor or no changed tensor; with 8 groups and no warmup the pilot is one optimizer step, so a bit-identical export means the step did not run. Its output format on a real 8-rank EP run (sharded or DCP checkpoint) is unverified: if `latest_checkpoint` finds no safetensors, the step fails and says so.
+
+## Review fixes, round 3 (2026-12-07, Astra)
+
+- **Scoring (H1-H3, M1):** numbers/units/comparator direction/negation (English and Portuguese), evidence IDs or a passage at the gold's locus, questions that target the missing fact, and the gold's own replacement wording accepted at its locus (`tests/test_task_score_round3.py`).
+- **Publication (H4, M3):** the merge owns a groups root with immutable generations and one atomic `CURRENT`; foreign files are never removed (`tests/test_build_groups_round3.py`).
+- **Provenance (H5, M2):** every export byte is hashed; the digest travels manifest -> merge -> report -> train step, where it is recomputed; production merge requires manifest, release record and export directory.
+- **White Circle cache (M4, M5):** versioned lines, a clear refusal of the round-2 format, aligned per-completion lists; Halo's scalar reduction is documented, not patched.
+- **Guards (M6, M7):** sampler-geometry model for the arm guard; index-based checkpoint reading in `param_check`.
+- **Smoke checks (M8-M10):** see `local_smoke/README.md`.
+
+## Review fixes, round 4 (2026-12-07, Astra)
+
+- **Scoring (H1-H5, M7, M8):** exact quantity/negation facts, exact evidence rules and a 50% question rule (see `task_score.py` above); tests in `tests/test_task_score_round4.py`.
+- **Train (6, 10):** `train_attempt.py`: a production train requires `report.verified is True`; every attempt trains into its own fresh directory and `generation.json` is written after the arm guard passes, naming the generation and (after the run) the attempt's checkpoint (`tests/test_build_groups_round4.py`).
+- **Provenance (9, 11, M2):** the collector records `rollouts_sha256` (content digest) in the manifest on every run and resume; a production merge requires it and recomputes it; the generation id is recomputed from content on every read and a re-merge compares staged hashes with an existing generation; the expected train digest comes from the release's `SHA256SUMS` (`--release-sums`).
+- **Smoke (12):** `tests/test_local_smoke_checks.py` resolves the launcher's layout (`$WORK/tiny` tokenizer, `$WORK/arms/CURRENT` through `resolve_generation`); on a work dir from an older launcher it skips with a stated reason. M4 is documented above as a known limit.
+
+## Review fixes, round 5 (2026-12-07, Astra)
+
+- **#1 Train output dir:** `generation.json` was inside Halo's `output_dir`, so Halo's guard (`halo/entrypoints/run_setup.py` `_validate_output_dir`) aborted both arms. It now sits in `<attempt>/`, Halo trains into `<attempt>/out` (`train_attempt.output_dir`). `tests/test_round5.py` runs Halo's own `_validate_output_dir` on the prepared dir. Audit: no other write into a Halo output dir before torchrun in `rl/modal_app.py` (the config is `/tmp/...yaml`); `sft/modal_app.py` writes `config.yaml`, `RUN.json` and the memory test's `torchrun.log` into the attempt directory beside `run_dir`, none inside it (not edited).
+- **#2/#3 Facts on the clause, #4 negation, #5 business days, #6 evidence window, #7 `%` restated:** see `task_score.py` above (`tests/test_round5.py`). Not changed: the question threshold is lexical (accepted), M5 legacy caches need rescoring (accepted).
+- **#8 Resume:** `collect_rollouts.run` checks the existing rows against the recorded `rollouts_sha256` before appending and refuses an edited file (`ManifestMismatch`); the digest is dropped from the manifest while a run is in progress and recorded again at its end, so the rows of a run killed mid-way cannot be verified (documented limit) and are not refused.
+- **#9 Tool schema:** `build_groups.py merge` compares the manifest's `tool_schema_sha256` with the current `TOOL_SCHEMA` and refuses a mismatch (a production merge also requires it recorded).
+- **#12 Smoke test:** `tests/test_local_smoke_checks.py` reads `FT_SMOKE_WORK`, else `WORK`, else the default.

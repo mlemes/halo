@@ -87,10 +87,14 @@ def test_openai_generation_retries_and_persists_concurrent_rows(tmp_path):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
         def do_POST(self):
+            # Read the whole request body (about 280 kB per case) before answering. A handler that replies and closes
+            # with the body unread makes the OS reset the connection, and whether the client sees the reply or the
+            # reset is a race: the client then retries, the request count drifts and the test fails about half the time.
+            self.rfile.read(int(self.headers["Content-Length"]))
             with lock:
                 state["count"]+=1; count=state["count"]
             if count==1:
-                self.send_response(500); self.end_headers(); return
+                self.send_response(500); self.send_header("Content-Length","0"); self.end_headers(); return
             body=json.dumps({"choices":[{"message":{"content":'{"overall":"approvable","findings":[]}'}}],"usage":{}}).encode()
             self.send_response(200); self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
     server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
@@ -115,9 +119,7 @@ def test_judge_cache_credits_identical_request_to_both_models(tmp_path, monkeypa
     raw=case["messages"][1]["content"]
     score=clean_row(case,{"raw":raw},"",0)
     out=tmp_path/"judge-run"; out.mkdir()
-    with (out/"scores.jsonl").open("w") as f:
-        for model in ("one","two"):
-            f.write(json.dumps({**score,"model":model})+"\n")
+    scores=[{**score,"model":model,"prediction_sha256":"d-"+model} for model in ("one","two")]
     calls=[]
     class Response:
         def raise_for_status(self): pass
@@ -125,7 +127,7 @@ def test_judge_cache_credits_identical_request_to_both_models(tmp_path, monkeypa
     def fake_post(*args,**kwargs): calls.append((args,kwargs)); return Response()
     monkeypatch.setattr(httpx,"post",fake_post)
     monkeypatch.setenv("JUDGE_TEST_KEY","secret")
-    optional_stages(out,{"judge":{"enabled":True,"api_key_env":"JUDGE_TEST_KEY","max_cases":1}}, {},["one","two"],[case],tmp_path/"eval.yaml")
+    optional_stages(out,{"judge":{"enabled":True,"api_key_env":"JUDGE_TEST_KEY","max_cases":1}}, {},["one","two"],[case],tmp_path/"eval.yaml",scores)
     entries=[json.loads(x) for x in (out/"judge.jsonl").read_text().splitlines()]
     assert len(calls)==1
     assert {r["model"] for r in entries}=={"one","two"}
@@ -289,20 +291,85 @@ def test_model_entry_can_omit_or_override_chat_template_kwargs(tmp_path):
     assert modes == ["omitted", "custom"]
 
 
-def test_resume_regenerates_prediction_made_under_other_settings(tmp_path):
+# --- round-3 review fixes ---------------------------------------------------
+def _cli(tmp_path, models, out, names, check=True):
+    return subprocess.run([sys.executable, "-m", "fteval", "run", "--config", str(tmp_path / "eval.yaml"), "--models-file", str(models),
+                           "--models", names, "--out", str(out)], cwd=ROOT, capture_output=True, text=True, check=check)
+
+
+def _write_eval(tmp_path, **config):
+    import yaml
+    (tmp_path / "cases.jsonl").write_text((ROOT / "fixtures" / "cases.jsonl").read_text().splitlines()[0] + "\n", encoding="utf-8")
+    (tmp_path / "eval.yaml").write_text(yaml.safe_dump({"dataset": "cases.jsonl", "seeds": [0], "baseline": "m1", **config}))
+
+
+def _write_models(tmp_path, url, **extra):
+    import yaml
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {n: {"backend": "openai", "base_url": url, "served_model": n, **extra.get(n, {})} for n in ("m1", "m2")}}))
+    return tmp_path / "models.yaml"
+
+
+def test_a_shadowed_sampling_seed_does_not_force_regeneration(tmp_path):
+    # M8: the request seed is the case seed; sampling.seed never reaches the server.
     seen = []; srv = _serve_recording(seen); url = f"http://127.0.0.1:{srv.server_port}/v1"
-    out = tmp_path / "run"
-    _run_fteval(tmp_path, {"base_url": url}, {"chat_template_kwargs": {"enable_thinking": True}}, out)
-    assert len(seen) == 1
-    _run_fteval(tmp_path, {"base_url": url}, {"chat_template_kwargs": {"enable_thinking": True}}, out)
-    assert len(seen) == 1  # same settings: cached
-    second = _run_fteval(tmp_path, {"base_url": url}, {}, out)
-    assert len(seen) == 2 and seen[1]["chat_template_kwargs"] == {"enable_thinking": False}
-    assert "regenerating" in second.stderr
-    # an old row with no recorded settings is unknown, so it is regenerated too
-    rows = [json.loads(x) for x in (out / "predictions.jsonl").read_text().splitlines()]
-    (out / "predictions.jsonl").write_text("\n".join(json.dumps({k: v for k, v in r.items() if k != "settings"}) for r in rows) + "\n")
-    _run_fteval(tmp_path, {"base_url": url}, {}, out)
+    models = _write_models(tmp_path, url); out = tmp_path / "run"
+    _write_eval(tmp_path, sampling={"seed": 5}); _cli(tmp_path, models, out, "m1")
+    _write_eval(tmp_path, sampling={}); _cli(tmp_path, models, out, "m1")
     srv.shutdown()
-    assert len(seen) == 3
-    assert json.loads((out / "predictions.jsonl").read_text().splitlines()[-1])["settings"]["thinking_mode"] == "thinking_off"
+    assert len(seen) == 1 and seen[0]["seed"] == 0
+
+
+def _mock_models(tmp_path, names):
+    import yaml
+    cases = [json.loads(x) for x in (ROOT / "fixtures" / "cases.jsonl").read_text().splitlines()[:1]]
+    with (tmp_path / "pred.jsonl").open("w") as f:
+        for c in cases:
+            for seed in (0, 1): f.write(json.dumps({"case_id": c["id"], "seed": seed, "raw": c["messages"][1]["content"]}) + "\n")
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {n: {"backend": "mock", "mock_predictions": "pred.jsonl"} for n in names}}))
+    return tmp_path / "models.yaml"
+
+
+def test_judge_verdicts_for_answers_no_longer_current_are_not_aggregated(tmp_path):
+    # H5: stale verdicts (primary and second judge) must not enter the partner scores.
+    import http.server, yaml
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"choices": [{"message": {"content": '{"acceptable": true, "reason": "ok"}'}}]}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    prompt = "rules [p-1] a rule\n\n[DOCUMENT]\nThe fund may lend freely."
+    gold = {"overall": "not_approvable", "findings": [{"type": "conflict", "clause_id": "c1", "provision_ids": ["p-1"], "explanation": "No lending.",
+            "edit": {"current_span": "The fund may lend freely.", "replacement_span": ""}, "question": None}]}
+    case = {"id": "k1", "country": "US", "slice": "standard", "version_label": "viola_norma",
+            "messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": json.dumps(gold)}]}
+    (tmp_path / "cases.jsonl").write_text(json.dumps(case) + "\n", encoding="utf-8")
+    (tmp_path / "p.jsonl").write_text(json.dumps({"case_id": "k1", "seed": None, "raw": json.dumps(gold)}) + "\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {"m": {"backend": "mock", "mock_predictions": "p.jsonl"}}}))
+    base = f"http://127.0.0.1:{srv.server_port}/v1"
+    (tmp_path / "eval.yaml").write_text(yaml.safe_dump({"dataset": "cases.jsonl", "seeds": [0], "baseline": "m", "judge": {
+        "enabled": True, "base_url": base, "api_key_env": "FTEVAL_TEST_JUDGE_KEY", "model": "j", "max_cases": 5,
+        "second": {"base_url": base, "api_key_env": "FTEVAL_TEST_JUDGE_KEY", "model": "j2"}}}))
+    out = tmp_path / "run"; out.mkdir()
+    for name in ("judge.jsonl", "judge_second.jsonl"):
+        (out / name).write_text(json.dumps({"key": "stale", "model": "m", "edit_acceptability": 0.0}) + "\n")
+    env = {**__import__("os").environ, "FTEVAL_TEST_JUDGE_KEY": "k"}
+    subprocess.run([sys.executable, "-m", "fteval", "run", "--config", str(tmp_path / "eval.yaml"), "--models-file", str(tmp_path / "models.yaml"),
+                    "--models", "m", "--out", str(out)], cwd=ROOT, check=True, env=env)
+    srv.shutdown()
+    partner = json.loads((out / "report.json").read_text())["models"]["m"]["partner"]
+    assert partner["edit_acceptability"] == 1.0 and partner["edit_acceptability_second"] == 1.0
+    assert partner["judge_agreement_n"] == 1
+
+
+def test_a_score_is_bound_to_the_prediction_it_was_made_from(tmp_path):
+    # M3: a prediction regenerated without its rescore (killed run) must be scored again on resume, never paired with
+    # the old score.
+    models = _mock_models(tmp_path, ("m1",)); out = tmp_path / "run"
+    _write_eval(tmp_path); _cli(tmp_path, models, out, "m1")
+    assert json.loads((out / "report.json").read_text())["models"]["m1"]["slices"]["all"]["parse_rate"]["mean"] == 1.0
+    row = json.loads((out / "predictions.jsonl").read_text().splitlines()[0])
+    with (out / "predictions.jsonl").open("a") as f: f.write(json.dumps({**row, "raw": "not json"}) + "\n")
+    _cli(tmp_path, models, out, "m1")
+    assert json.loads((out / "report.json").read_text())["models"]["m1"]["slices"]["all"]["parse_rate"]["mean"] == 0.0

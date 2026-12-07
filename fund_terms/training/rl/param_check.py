@@ -5,16 +5,41 @@ import json
 from pathlib import Path
 
 
+INDEX_FILE = "model.safetensors.index.json"
+WEIGHTS_FILE = "model.safetensors"
+
+
 def _files(directory) -> list[Path]:
-    return sorted(Path(directory).glob("*.safetensors"))
+    """The shards of a checkpoint as Halo reads it (``halo/checkpoint/reading.py``): the files the index's
+    ``weight_map`` names, else a single ``model.safetensors``; any other ``*.safetensors`` is not part of it. An
+    index naming a shard the directory lacks is refused."""
+    root = Path(directory)
+    if (root / INDEX_FILE).is_file():
+        names = sorted(set((json.loads((root / INDEX_FILE).read_text(encoding="utf-8")).get("weight_map") or {}).values()))
+        for name in names:
+            if not (root / name).is_file():
+                raise FileNotFoundError(f"{root / INDEX_FILE} names {name}, which {root} does not contain")
+        return [root / name for name in names]
+    return [root / WEIGHTS_FILE] if (root / WEIGHTS_FILE).is_file() else []
+
+
+def _has_weights(directory) -> bool:
+    root = Path(directory)
+    return (root / INDEX_FILE).is_file() or (root / WEIGHTS_FILE).is_file()
 
 
 def _index(directory) -> dict[str, Path]:
-    """Tensor name -> the shard holding it."""
+    """Tensor name -> the shard holding it, from the index's ``weight_map`` when there is one (no shard opened
+    to list keys), else from the single weights file."""
+    root = Path(directory)
     index: dict[str, Path] = {}
+    if (root / INDEX_FILE).is_file():
+        weight_map = json.loads((root / INDEX_FILE).read_text(encoding="utf-8")).get("weight_map") or {}
+        _files(root)  # refuses a missing shard
+        return {key: root / name for key, name in weight_map.items()}
     from safetensors import safe_open
 
-    for shard in _files(directory):
+    for shard in _files(root):
         with safe_open(str(shard), framework="pt") as handle:
             for key in handle.keys():
                 index[key] = shard
@@ -80,10 +105,10 @@ def require_change(base, trained, *, select=None, label: str = "parameters") -> 
 def latest_checkpoint(output_dir) -> Path | None:
     """The newest ``checkpoint-*`` directory under ``output_dir`` that holds safetensors, else ``output_dir`` itself."""
     root = Path(output_dir)
-    candidates = [path for path in root.glob("checkpoint-*") if path.is_dir() and _files(path)]
+    candidates = [path for path in root.glob("checkpoint-*") if path.is_dir() and _has_weights(path)]
     if candidates:
         return max(candidates, key=lambda path: int(path.name.rsplit("-", 1)[-1]) if path.name.rsplit("-", 1)[-1].isdigit() else -1)
-    return root if _files(root) else None
+    return root if _has_weights(root) else None
 
 
 def main(argv=None) -> int:

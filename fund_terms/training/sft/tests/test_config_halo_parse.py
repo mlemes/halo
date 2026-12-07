@@ -44,6 +44,7 @@ PREPARED_DATASET = "/data/sft_prepared/hf_dataset"
 ATTEMPT_ID = "20261207T101112Z-0123abcd"
 # The recipe this config was adapted from: its keys that Halo does not declare are exactly the upstream ones.
 REFERENCE_RECIPE = REPO_ROOT / "examples" / "sft" / "nemotron_h" / "nemotron-3.5-lightning-ep8-lora.yaml"
+requires_halo_checkout = pytest.mark.skipif(not REFERENCE_RECIPE.is_file(), reason="compares against the Halo checkout")
 
 # Fields the SFT script parses from dataclasses declared outside halo/configs: TRL's SFTConfig (which carries
 # transformers' TrainingArguments fields) and TRL's ModelConfig (halo's ModelArguments inherits it).
@@ -141,12 +142,14 @@ def test_the_config_parses_as_yaml():
     assert values["expert_parallel_size"] == 8
 
 
+@requires_halo_checkout
 def test_every_key_is_a_halo_or_upstream_field():
     keys = config_keys()
     known = halo_field_names() | UPSTREAM_FIELDS
     assert not keys - known, f"unknown for Halo's SFT dataclasses: {sorted(keys - known)}"
 
 
+@requires_halo_checkout
 def test_the_upstream_keys_are_the_reference_recipe_s_own():
     """The allowlist cannot grow quietly: a recipe Halo ships sets those upstream keys and nothing else upstream."""
     recipe = set(yaml.safe_load(REFERENCE_RECIPE.read_text(encoding="utf-8")))
@@ -167,9 +170,13 @@ def test_the_fund_terms_changes_are_in_place():
     assert values["model_revision"] == MODEL_REVISION
     # The single-node long-context trial uses the CUDA-IPC buffer; the value must be one Halo accepts.
     assert values["ep_buffer_backend"] == EP_BUFFER_BACKEND
-    assert EP_BUFFER_BACKEND in ep_buffer_backend_values(), sorted(ep_buffer_backend_values())
     assert values["output_dir"] == "/checkpoints/ft-nemotron-sft"
     assert "PLACEHOLDER" in CONFIG.read_text(encoding="utf-8").split("max_length:")[1].splitlines()[0]
+
+
+@requires_halo_checkout
+def test_halo_accepts_the_ep_buffer_backend():
+    assert EP_BUFFER_BACKEND in ep_buffer_backend_values(), sorted(ep_buffer_backend_values())
 
 
 def test_the_declared_fields_with_halo_installed():

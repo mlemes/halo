@@ -15,7 +15,7 @@ def report(kept, unequal, group_size=4):
 def test_seven_groups_on_eight_ranks_use_24_of_28_rows():
     outlook = arm_guard.training_outlook(7, 7, group_size=4, test_size=None, dp=8)
     assert (outlook["rows"], outlook["rows_used"], outlook["rows_lost"]) == (28, 24, 4)
-    assert outlook["min_unequal_groups_trained"] == 3
+    assert outlook["min_unequal_groups_trained"] == 7  # ranks 0-3 hold one group each; a group loses at most one row
 
 
 def test_holdout_and_trimmed_rows_count_against_the_unequal_groups():
@@ -91,3 +91,77 @@ def test_latest_checkpoint_picks_the_highest_step(tmp_path):
     write(tmp_path / "checkpoint-12", tensors())
     assert param_check.latest_checkpoint(tmp_path).name == "checkpoint-12"
     assert param_check.latest_checkpoint(tmp_path / "empty") is None
+
+
+# ------------------------------------------------------------------ round 3 (M6): Halo's sampler geometry
+
+
+def test_seven_groups_on_eight_ranks_with_one_unequal_group_still_trains():
+    """Ranks 0-3 hold exactly one group each and drop one row; a group lives in one rank, so it loses at most one of
+    its (at least two) rows with a nonzero advantage. Seven groups of four, eight ranks, no holdout."""
+    outlook = arm_guard.check_arm_can_learn(report(7, 1), "a", test_size=None, dp=8)
+    assert outlook["max_groups_removable"] == 0 and outlook["min_unequal_groups_trained"] == 1
+
+
+def test_a_group_spread_over_ranks_that_each_trim_a_row_can_lose_its_gradient():
+    """Nine groups on eight ranks: ranks of five rows trim one row, and a group spanning two of them can lose both
+    of its nonzero-advantage rows, so a lone unequal group is not guaranteed to survive."""
+    assert arm_guard.max_groups_removable(9, 4, dp=8, batch_size=1) >= 1
+    with pytest.raises(SystemExit, match="no group is guaranteed"):
+        arm_guard.check_arm_can_learn(report(9, 1), "a", test_size=None, dp=8)
+
+
+def test_the_old_true_refusals_still_refuse():
+    with pytest.raises(SystemExit, match="no batch"):
+        arm_guard.check_arm_can_learn(report(1, 1), "b", test_size=None, dp=8)
+    with pytest.raises(SystemExit, match="no group is guaranteed"):
+        arm_guard.check_arm_can_learn(report(7, 1), "a", test_size=0.05, dp=8)  # the one unequal group may be held out
+    with pytest.raises(SystemExit, match="no group is guaranteed"):
+        arm_guard.check_arm_can_learn(report(8, 0), "a", test_size=None, dp=8)  # nothing unequal at all
+
+
+def test_no_rank_drops_when_the_rows_divide_evenly():
+    assert arm_guard.max_groups_removable(8, 4, dp=8, batch_size=1) == 0
+    assert arm_guard.max_groups_removable(8, 4, dp=8, batch_size=2) == 0
+
+
+# ------------------------------------------------------------------ round 3 (M7): the index names the shards
+
+
+def test_param_check_reads_the_index_weight_map_and_ignores_a_stale_shard(tmp_path):
+    import json
+
+    import param_check
+
+    base = tmp_path / "base"
+    base.mkdir()
+    safetensors_torch.save_file({"w": torch.ones(2)}, str(base / "model-00001-of-00001.safetensors"))
+    (base / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "model-00001-of-00001.safetensors"}}), encoding="utf-8"
+    )
+    safetensors_torch.save_file({"w": torch.zeros(2)}, str(base / "stale-leftover.safetensors"))  # not in the index
+    trained = write(tmp_path / "trained", {"w": torch.ones(2) * 3})
+    report_ = param_check.compare(base, trained)
+    assert report_["checked"] == 1 and report_["changed"] == 1 and report_["extra"] == 0
+
+
+def test_param_check_refuses_an_index_naming_a_missing_shard(tmp_path):
+    import json
+
+    import param_check
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"w": "gone.safetensors"}}), encoding="utf-8")
+    trained = write(tmp_path / "trained", {"w": torch.ones(2)})
+    with pytest.raises(FileNotFoundError, match="gone.safetensors"):
+        param_check.compare(base, trained)
+
+
+def test_latest_checkpoint_needs_a_layout_not_a_glob(tmp_path):
+    import param_check
+
+    (tmp_path / "checkpoint-9").mkdir()
+    safetensors_torch.save_file({"w": torch.ones(1)}, str(tmp_path / "checkpoint-9" / "stray.safetensors"))
+    write(tmp_path / "checkpoint-2", {"w": torch.ones(1)})
+    assert param_check.latest_checkpoint(tmp_path).name == "checkpoint-2"

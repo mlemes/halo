@@ -48,3 +48,13 @@ def test_a_shard_cut_short_after_its_header_fails(tmp_path):
     assert "payload" in (result.stderr + result.stdout)
     (tmp_path / "model.safetensors").write_bytes(full + b"\0\0")  # trailing bytes no tensor owns
     assert _run(tmp_path).returncode != 0
+
+
+def test_a_tensor_whose_dtype_and_shape_disagree_with_its_offsets_fails(tmp_path):
+    """Offsets tile the payload, but a [4] BF16 tensor needs 8 bytes and its span is 2: only safe_open sees it."""
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "nemotron_h"}))
+    header = {"a.weight": {"dtype": "BF16", "shape": [4], "data_offsets": [0, 2]}}
+    raw = json.dumps(header).encode()
+    (tmp_path / "model.safetensors").write_bytes(struct.pack("<Q", len(raw)) + raw + b"\0\0")
+    result = _run(tmp_path)
+    assert result.returncode != 0
