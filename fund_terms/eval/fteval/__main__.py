@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 import yaml
 
 from . import __version__
-from .matching import match_findings, parse_answer, provisions
+from .matching import match_findings, parse_answer, provisions, provision_id
 from .metrics import METRICS, aggregate, bootstrap, calculate, slice_rows
 
 
@@ -45,7 +45,7 @@ def clean_row(case, prediction, model, seed):
     matches=match_findings(pred,gf,prompt)
     mt={t:sum(gf[gi]["type"]==t for gi,pi in matches["strict"]) for t in ("conflict","insufficient_information")}
     gt={t:sum(f.get("type")==t for f in gf) for t in ("conflict","insufficient_information")}
-    ids=[i for f in pred for i in (f.get("provision_ids",[]) if isinstance(f.get("provision_ids",[]),list) else [])]
+    ids=[provision_id(i) for f in pred for i in (f.get("provision_ids",[]) if isinstance(f.get("provision_ids",[]),list) else [])]
     prompt_ids=set(__import__('re').findall(r"\[([^\]]+)\]",prompt))
     ratios=[]
     for gi,pi in matches["strict"]:

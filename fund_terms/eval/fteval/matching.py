@@ -44,9 +44,15 @@ def span_sim(a, b):
     return len(aa & bb) / min(len(aa), len(bb)) if aa and bb else 0.0
 
 
+def provision_id(x):
+    # The prompt writes IDs as [id]; a model that copies the brackets still cites the same provision.
+    s = str(x).strip()
+    return s[1:-1].strip() if s.startswith("[") and s.endswith("]") else s
+
+
 def provisions(f):
     p = f.get("provision_ids", [])
-    return set(p) if isinstance(p, list) else set()
+    return {provision_id(x) for x in p} if isinstance(p, list) else set()
 
 
 def current_span(f):
