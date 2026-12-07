@@ -186,3 +186,37 @@ def test_resume_retries_failed_requests(tmp_path):
     report = json.loads((tmp_path / "run" / "report.json").read_text())
     assert report["models"]["m"]["slices"]["all"]["errors"]["mean"] == 0
     assert report["models"]["m"]["slices"]["all"]["parse_rate"]["mean"] == 1.0
+
+
+def test_judge_prompt_labels_reference_fix_and_routes_provider(tmp_path):
+    # The judge must see the faulty text as the problem (not the answer), a deletion spelled out,
+    # and the configured OpenRouter provider routing.
+    import http.server, json, subprocess, sys, threading, yaml
+    from pathlib import Path
+    seen = []
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"choices": [{"message": {"content": '{"acceptable": true, "reason": "ok"}'}}]}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    root = Path(__file__).resolve().parents[1]
+    prompt = "rules [p-1] a rule\n\n[DOCUMENT]\nThe fund may lend freely."
+    gold = {"overall": "not_approvable", "findings": [{"type": "conflict", "clause_id": "c1", "provision_ids": ["p-1"], "explanation": "Lending is forbidden.",
+            "edit": {"current_span": "The fund may lend freely.", "replacement_span": ""}, "question": None}]}
+    case = {"id": "k1", "country": "US", "slice": "standard", "version_label": "viola_norma",
+            "messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": json.dumps(gold)}]}
+    (tmp_path / "cases.jsonl").write_text(json.dumps(case) + "\n", encoding="utf-8")
+    (tmp_path / "p.jsonl").write_text(json.dumps({"case_id": "k1", "seed": None, "raw": json.dumps(gold)}) + "\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {"m": {"backend": "mock", "mock_predictions": str(tmp_path / "p.jsonl")}}}))
+    (tmp_path / "eval.yaml").write_text(yaml.safe_dump({"dataset": "cases.jsonl", "seeds": [0], "baseline": "m", "judge": {
+        "enabled": True, "base_url": f"http://127.0.0.1:{srv.server_port}/v1", "api_key_env": "FTEVAL_TEST_JUDGE_KEY",
+        "model": "judge/x", "provider": {"only": ["baseten"], "allow_fallbacks": False}, "max_cases": 5}}))
+    env = {**__import__("os").environ, "FTEVAL_TEST_JUDGE_KEY": "k"}
+    subprocess.run([sys.executable, "-m", "fteval", "run", "--config", str(tmp_path / "eval.yaml"), "--models-file", str(tmp_path / "models.yaml"),
+                    "--models", "m", "--out", str(tmp_path / "run")], cwd=root, check=True, env=env)
+    srv.shutdown()
+    assert len(seen) == 1 and seen[0]["provider"] == {"only": ["baseten"], "allow_fallbacks": False}
+    text = seen[0]["messages"][0]["content"]
+    assert "Expert reference fix: delete" in text and "faulty wording, not the correct answer" in text and "[p-1]" in text

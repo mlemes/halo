@@ -7,7 +7,7 @@ The partner services follow the [candidate plan](../SUBMISSION.md):
 | Partner | Role in the evaluation |
 |---|---|
 | Modal | Serves each model version with vLLM's OpenAI-compatible server (`fteval/modal_app.py`) |
-| OpenRouter | LLM judge for edit and question acceptability (score card rows T8 and T9) |
+| OpenRouter + Baseten | LLM judge for edit and question acceptability (score card rows T8 and T9): DeepSeek V4.1 Flash through OpenRouter, routed only to Baseten so the Baseten key added under OpenRouter BYOK pays from Baseten Model API credits |
 | White Circle | Policy scoring of each answer through `whitehalo run score-offline-grpo` (score card row G3) |
 
 The metric definitions and score card come from the [evaluation metrics review](../../../docs/research/2026-review-fund-terms-eval-metrics.md). The exact contract is in [SPEC.md](SPEC.md).
@@ -77,7 +77,7 @@ Official base-vs-tuned comparisons run on a frozen stratified subset of the out-
 
 ## Partner stages (off by default)
 
-- **OpenRouter judge:** set `judge.enabled: true`, a pinned `judge.model` and `OPENROUTER_API_KEY`. Responses are cached in `judge.jsonl` by request hash, so reruns and `report` cost nothing.
+- **Judge:** set `judge.enabled: true`, `judge.model` and `OPENROUTER_API_KEY`. `judge.provider` is passed to OpenRouter as provider routing; the example config routes only to Baseten. Checked on 2026-12-06: gold answers score 1.0 (6 of 6) and the same findings with wrong fixes or off-topic questions score 0.0 (6 of 6). Responses are cached in `judge.jsonl` by request hash, so reruns and `report` cost nothing.
 - **White Circle:** create the environment and policies (`docs/participant-guide/white-circle.md`), fill in `configs/whitecircle.example.yaml` and set `whitecircle.enabled: true`. The command runs with the eval config's directory as its working directory.
 - **Retention:** set `retention.command_template` to a command that writes an lm-eval results JSON to `{out}`. Placeholders: `{base_url}`, `{served_model}`, `{tasks}`, `{out}`.
 

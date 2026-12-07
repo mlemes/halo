@@ -50,7 +50,7 @@ seeds: [0, 1, 2]
 sampling: {temperature: 0.6, top_p: 0.95, max_tokens: 16384}
 concurrency: 8
 baseline: base              # model name that every other model is compared against
-judge: {enabled: false, base_url: https://openrouter.ai/api/v1, api_key_env: OPENROUTER_API_KEY, model: "pinned/model-id", max_cases: 200}
+judge: {enabled: false, base_url: https://openrouter.ai/api/v1, api_key_env: OPENROUTER_API_KEY, model: "pinned/model-id", provider: null, max_cases: 200}   # provider: optional OpenRouter routing object, sent as-is
 whitecircle: {enabled: false, command: ["whitehalo", "run", "score-offline-grpo", "--", "configs/whitecircle.yaml"]}
 retention: {enabled: false, tasks: [mmlu_pro, ifeval], command_template: null}
 bootstrap: {samples: 1000, seed: 1234}

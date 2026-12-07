@@ -10,7 +10,9 @@ judge:
   enabled: false
   base_url: https://openrouter.ai/api/v1
   api_key_env: OPENROUTER_API_KEY
-  model: <openrouter-model-id>   # pin the judge model; it is recorded in the manifest
+  model: deepseek/deepseek-v4.1-flash   # recorded in the manifest
+  # Route only to Baseten: OpenRouter then bills the Baseten key added under BYOK (Baseten Model API credits).
+  provider: {only: [baseten], allow_fallbacks: false}
   max_cases: 200
 whitecircle:
   enabled: false

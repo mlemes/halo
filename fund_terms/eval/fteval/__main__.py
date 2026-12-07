@@ -325,9 +325,20 @@ def optional_stages(out, ec, specs, names, cases, eval_path):
                         typ=gold.get("type")
                         if typ=="conflict":
                             ge=gold.get("edit") or {}; pe=pred.get("edit") or {}
-                            field="edit_acceptability"; task=f"Gold span: {ge.get('current_span','')}\nPredicted span: {pe.get('current_span','')}\nProposed edit: {pe.get('replacement_span','')}"
+                            field="edit_acceptability"
+                            fix=lambda e:("replace \"%s\" with \"%s\"" % (e.get("current_span",""),e.get("replacement_span")) if e.get("replacement_span") else "delete \"%s\"" % e.get("current_span",""))
+                            task=("A clause of a fund document has a problem. Judge whether the model's proposed fix is acceptable.\n"
+                                  f"Problem (expert reference): {gold.get('explanation','')}\n"
+                                  f"Expert reference fix: {fix(ge)}\n"
+                                  f"Model's proposed fix: {fix(pe)}\n"
+                                  "The model's fix is acceptable if it resolves the same problem with a small edit that complies with the provisions below. It does not need to match the reference word for word. The quoted current text is the faulty wording, not the correct answer.")
                         elif typ=="insufficient_information":
-                            field="question_acceptability"; task=f"Gold question: {gold.get('question','')}\nPredicted question: {pred.get('question','')}"
+                            field="question_acceptability"
+                            task=("Information needed to approve a fund document is missing. Judge whether the model's question is acceptable.\n"
+                                  f"What is missing (expert reference): {gold.get('explanation','')}\n"
+                                  f"Expert reference question: {gold.get('question','')}\n"
+                                  f"Model's question: {pred.get('question','')}\n"
+                                  "The model's question is acceptable if it objectively asks for the same missing fact or document. It does not need to match the reference word for word.")
                         else: continue
                         if considered>=max_cases: break
                         considered+=1
@@ -335,11 +346,11 @@ def optional_stages(out, ec, specs, names, cases, eval_path):
                         for pid in sorted(provisions(gold)|provisions(pred)):
                             match=re.search(r"\["+re.escape(pid)+r"\](.*?)(?=\n\s*\[[^\]]+\]|\Z)",prompts[row["case_id"]],re.S)
                             if match: provisions_text.append("["+pid+"] "+match.group(1)[:1500])
-                        prompt="Evaluate whether the proposed edit or question is acceptable for the fund review. Return JSON {\"acceptable\":true|false,\"reason\":string}.\n"+task+"\nProvision text:\n"+"\n".join(provisions_text)
+                        prompt=task+"\nProvision text:\n"+("\n".join(provisions_text) or "(none cited)")+"\nReturn only JSON {\"acceptable\":true|false,\"reason\":string}."
                         digest=hashlib.sha256(prompt.encode()).hexdigest()
                         if digest not in cached:
                             try:
-                                response=httpx.post(judge.get("base_url","https://openrouter.ai/api/v1").rstrip("/")+"/chat/completions",headers={"Authorization":"Bearer "+api_key},json={"model":judge.get("model"),"messages":[{"role":"user","content":prompt}],"temperature":0},timeout=120)
+                                response=httpx.post(judge.get("base_url","https://openrouter.ai/api/v1").rstrip("/")+"/chat/completions",headers={"Authorization":"Bearer "+api_key},json={"model":judge.get("model"),"messages":[{"role":"user","content":prompt}],"temperature":0,**({"provider":judge["provider"]} if judge.get("provider") else {})},timeout=120)
                                 response.raise_for_status(); raw=response.json()["choices"][0]["message"]["content"]
                                 obj=json.loads(raw[raw.find("{"):raw.rfind("}")+1]); cached[digest]={"key":digest,field:1.0 if obj.get("acceptable") is True else 0.0,"reason":obj.get("reason")}
                             except Exception as e: cached[digest]={"key":digest,"error":str(e)}
