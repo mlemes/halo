@@ -44,11 +44,13 @@ seed: 1234                            # identical in both arms
 # --- Sequence Lengths ---
 max_prompt_length: 131072             # MEASURED SETTING, not a default. Halo keeps the END of an over-long prompt, so a
                                       # prompt above it loses the task instructions and rules. modal_app.py's score step
-                                      # counts every history (chat template + tools) with the V2 tokenizer against this
+                                      # measures every history with Halo's own renderer (no generation prompt, tools, full
+                                      # minus prompt split; build_groups.halo_measurer) against this
                                       # value, drops longer groups from both arms and records it in report.json; the
                                       # train step refuses a different value. SFT train max was 126,691 tokens (mean
                                       # 54.6k) before the lookup turn. GPU memory at 131072 is NOT yet measured.
-max_completion_length: 6144           # the rollout cap the completions were collected with
+max_completion_length: 6144           # the rollout cap; the merge counts every completion with Halo's renderer and drops a
+                                      # group with one over it from both arms (Halo would cut the scored JSON tail)
 
 # --- Output ---
 # Per-arm paths: arm A writes runs/grpo-arm-a and logs as grpo-arm-a; arm B uses the b spelling of both.

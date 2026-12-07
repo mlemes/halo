@@ -59,8 +59,34 @@ def clean_row(case, prediction, model, seed):
 
 # SFT trains the answer straight after an empty <think></think>, and the RL collector serves with thinking off. With
 # vLLM's default the Nemotron template opens "<think>\n" instead, so a model would be scored in a mode it was never
-# trained in (found in the local smoke run). An eval config can still set sampling.chat_template_kwargs to override.
+# trained in (found in the local smoke run). Precedence, lowest first: this default, sampling.chat_template_kwargs in
+# the eval config, chat_template_kwargs in the model's models.yaml entry. A models.yaml entry that sets the key to
+# null (or {}) omits chat_template_kwargs from the request, for endpoints that reject unknown fields.
 THINKING_OFF={"enable_thinking":False}
+
+def _canonical(value):
+    return json.loads(json.dumps(value,sort_keys=True))
+
+def effective_settings(spec, sampling):
+    """What a generation request is made with, defaults included: the value persisted beside each prediction and
+    compared on resume, so a cached answer is never reused under other settings."""
+    sampling=dict(sampling or {})
+    kwargs=dict(THINKING_OFF)
+    if "chat_template_kwargs" in sampling: kwargs=sampling.pop("chat_template_kwargs")
+    if "chat_template_kwargs" in spec: kwargs=spec["chat_template_kwargs"]
+    kwargs=dict(kwargs) if kwargs else None
+    if kwargs is None: mode="omitted"
+    elif kwargs==THINKING_OFF: mode="thinking_off"
+    elif kwargs.get("enable_thinking") is True: mode="thinking_on"
+    else: mode="custom"
+    return _canonical({"served_model":spec.get("served_model",spec.get("model","")),"thinking_mode":mode,"chat_template_kwargs":kwargs,"sampling":sampling})
+
+def settings_mismatch(record, expected):
+    """None when a cached prediction was made with ``expected`` settings, else why not."""
+    have=record.get("settings")
+    if have is None: return "no generation settings recorded (made before settings were persisted)"
+    if _canonical(have)!=expected: return f"made with {json.dumps(have,sort_keys=True)}, now {json.dumps(expected,sort_keys=True)}"
+    return None
 
 def prediction_for(model, case, seed, models_path, sampling):
     spec=model
@@ -80,26 +106,49 @@ def prediction_for(model, case, seed, models_path, sampling):
     if not base: raise ValueError("missing base_url for openai model")
     key=os.getenv(spec.get("api_key_env",""),"") if spec.get("api_key_env") else ""
     headers={"Authorization":"Bearer "+key} if key else {}
+    settings=effective_settings(spec,sampling)
+    body={"model":settings["served_model"],"messages":[case["messages"][0]],**settings["sampling"],"seed":seed}
+    if settings["chat_template_kwargs"] is not None: body["chat_template_kwargs"]=settings["chat_template_kwargs"]
     started=time.monotonic(); error=None
     for attempt in range(4):
         try:
-            response=httpx.post(base.rstrip("/")+"/chat/completions",json={"model":spec.get("served_model",spec.get("model","")),"messages":[case["messages"][0]],"chat_template_kwargs":dict(THINKING_OFF),**sampling,"seed":seed},headers=headers,timeout=1800)
+            response=httpx.post(base.rstrip("/")+"/chat/completions",json=body,headers=headers,timeout=1800)
             if response.status_code>=500: raise RuntimeError("HTTP "+str(response.status_code))
             response.raise_for_status(); data=response.json()
             choice=data["choices"][0]; message=choice.get("message") or {}
             # finish_reason "length" means the token budget ran out (often inside the reasoning).
             reasoning=message.get("reasoning_content") or message.get("reasoning") or ""
             return {"raw":message.get("content"),"error":None,"usage":data.get("usage"),"latency_s":time.monotonic()-started,
-                    "finish_reason":choice.get("finish_reason"),"reasoning_chars":len(reasoning)}
+                    "finish_reason":choice.get("finish_reason"),"reasoning_chars":len(reasoning),"settings":settings}
         except httpx.HTTPStatusError as e:
             error=str(e)
             if e.response.status_code < 500:
-                return {"raw":None,"error":error,"usage":None,"latency_s":time.monotonic()-started}
+                return {"raw":None,"error":error,"usage":None,"latency_s":time.monotonic()-started,"settings":settings}
             if attempt<3: time.sleep(.25*(2**attempt))
         except Exception as e:
             error=str(e)
             if attempt<3: time.sleep(.25*(2**attempt))
-    return {"raw":None,"error":error,"usage":None,"latency_s":time.monotonic()-started}
+    return {"raw":None,"error":error,"usage":None,"latency_s":time.monotonic()-started,"settings":settings}
+
+
+def judge_verdict(raw):
+    obj=json.loads(raw[raw.find("{"):raw.rfind("}")+1])
+    return (1.0 if obj.get("acceptable") is True else 0.0), obj.get("reason")
+
+
+def judge_row_verdict(row):
+    for name in ("edit_acceptability","question_acceptability"):
+        if row.get(name) is not None: return row[name]
+    return None
+
+
+def cohen_kappa(pairs):
+    if not pairs: return None
+    n=len(pairs); observed=sum(a==b for a,b in pairs)/n
+    p=sum(a for a,b in pairs)/n; q=sum(b for a,b in pairs)/n
+    expected=p*q+(1-p)*(1-q)
+    if expected==1: return None
+    return (observed-expected)/(1-expected)
 
 
 def summarize(run_dir):
@@ -123,11 +172,31 @@ def summarize(run_dir):
             if vals: partner[name]=statistics.mean(vals)
         judge_errors=[r["error"] for r in lines(root/"judge.jsonl") if r.get("model")==model and r.get("error")]
         if judge_errors: partner["judge_error"]="; ".join(dict.fromkeys(judge_errors))
+        # Also report when judge.second was added on a resumed run: the manifest keeps the first config.
+        if manifest.get("config",{}).get("judge",{}).get("second") or lines(root/"judge_second.jsonl"):
+            second_rows=[r for r in lines(root/"judge_second.jsonl") if r.get("model")==model]
+            for name in ("edit_acceptability","question_acceptability"):
+                vals=[r[name] for r in second_rows if r.get(name) is not None]
+                if vals: partner[name+"_second"]=statistics.mean(vals)
+            primary_by_key={r.get("key"):r for r in lines(root/"judge.jsonl") if r.get("model")==model}
+            second_by_key={r.get("key"):r for r in second_rows}
+            pairs=[]
+            for key, prow in primary_by_key.items():
+                srow=second_by_key.get(key)
+                if srow is None: continue
+                pv, sv=judge_row_verdict(prow),judge_row_verdict(srow)
+                if pv is not None and sv is not None: pairs.append((pv,sv))
+            partner["judge_agreement_n"]=len(pairs)
+            partner["judge_agreement"]=sum(a==b for a,b in pairs)/len(pairs) if pairs else None
+            partner["judge_kappa"]=cohen_kappa(pairs)
+            second_errors=[r["error"] for r in second_rows if r.get("error")]
+            if second_errors: partner["judge_second_error"]="; ".join(dict.fromkeys(second_errors))
         wc=root/"whitecircle"/(model+".result.json")
         if wc.exists(): partner.update(json.loads(wc.read_text(encoding="utf-8")))
         ret=root/"retention"/(model+".result.json")
         if ret.exists(): partner["retention"]=json.loads(ret.read_text(encoding="utf-8"))
-        report["models"][model]={"slices":allm,"partner":partner,"new_rule_f1_strict":new_rule_metric}; per_model[model]=mrows
+        modes=sorted({(r.get("settings") or {}).get("thinking_mode","unrecorded") for r in predrows if r["model"]==model})
+        report["models"][model]={"slices":allm,"partner":partner,"new_rule_f1_strict":new_rule_metric,"thinking_modes":modes}; per_model[model]=mrows
     baseline=report["baseline"]
     if baseline not in models: baseline=models[0] if models else None
     metric_comp=("finding_f1_strict","verdict_accuracy","finding_recall_strict")
@@ -180,7 +249,7 @@ def summarize(run_dir):
     md=["# Fund Terms Review evaluation", "", "Baseline: `"+str(baseline)+"`", "", "## Run metadata", "", f"- Created UTC: {manifest.get('created_utc')}", f"- Git commit: {manifest.get('git_commit') or '—'}", f"- Dataset SHA-256: {manifest.get('dataset_sha256') or '—'}", f"- Config SHA-256: {manifest.get('config_sha256') or '—'}", f"- Hardware: {manifest.get('hardware') or '—'}"]
     for m in models:
         spec=manifest.get("models",{}).get(m,{})
-        md.append(f"- {m}: {spec.get('hf_repo','—')}@{spec.get('revision') or '—'}; adapter {spec.get('adapter_repo') or '—'}@{spec.get('adapter_revision') or '—'}")
+        md.append(f"- {m}: {spec.get('hf_repo','—')}@{spec.get('revision') or '—'}; adapter {spec.get('adapter_repo') or '—'}@{spec.get('adapter_revision') or '—'}; thinking mode {', '.join(report['models'][m].get('thinking_modes') or ['—'])}")
     md += ["", "## Scorecard", "", "| ID | Metric | "+" | ".join(m+" value | "+m+" status" for m in models)+" |", "|---|---|"+"|".join(["---:|---"]*len(models))+"|"]
     for row in report["scorecard"]:
         cells=[row["id"],row["metric"]]
@@ -212,6 +281,18 @@ def summarize(run_dir):
                 elif isinstance(retention_result,dict) and retention_result.get("error"): status="error: "+str(retention_result["error"])
                 else: status="measured" if retention_result is not None else "error: no result"
             md.append(f"- {m}: {status}")
+        if stage=="judge" and (cfg.get("judge",{}).get("second") or lines(root/"judge_second.jsonl")):
+            second=cfg.get("judge",{}).get("second") or {}
+            md.append("### second judge")
+            for m in models:
+                partner=report["models"][m]["partner"]
+                if not enabled and not lines(root/"judge_second.jsonl"): second_status="disabled"
+                elif second and not second.get("api_key_env"): second_status="error: second judge has no api_key_env"
+                elif partner.get("judge_agreement_n") or any(partner.get(k) is not None for k in ("edit_acceptability_second","question_acceptability_second")):
+                    second_status="measured"+(", with errors: "+str(partner["judge_second_error"]) if partner.get("judge_second_error") else "")
+                elif partner.get("judge_second_error"): second_status="error: "+str(partner["judge_second_error"])
+                else: second_status="error: no eligible pairs"
+                md.append(f"- {m}: {second_status}")
     (root/"report.md").write_text("\n".join(md)+"\n",encoding="utf-8")
     return report
 
@@ -269,8 +350,18 @@ def run(args):
     pred_by_key={(r["model"],r["case_id"],r["seed"]):r for r in old_predictions}
     # A request that failed (HTTP error, timeout) is sent again on resume; a truncated answer is not.
     existing={k for k,r in pred_by_key.items() if not r.get("error")}
-    scored={(r["model"],r["case_id"],r["seed"]) for r in lines(out/"scores.jsonl")}&existing
     sampling=ec.get("sampling",{})
+    # A cached answer is reused only if it was generated with today's effective settings (thinking mode and sampling
+    # included); otherwise it is generated again, so two versions in one report never differ in mode.
+    stale={}
+    for k in sorted(existing):
+        if k[0] in names and specs[k[0]]["backend"]=="openai":
+            why=settings_mismatch(pred_by_key[k],effective_settings(specs[k[0]],sampling))
+            if why: stale[k]=why
+    for k,why in list(stale.items())[:5]: print(f"regenerating {k[0]}/{k[1]}/seed {k[2]}: {why}",file=sys.stderr)
+    if stale: print(f"regenerating {len(stale)} cached prediction(s) whose generation settings differ or are unknown",file=sys.stderr)
+    existing-=set(stale)
+    scored={(r["model"],r["case_id"],r["seed"]) for r in lines(out/"scores.jsonl")}&existing
     append_lock=threading.Lock()
     def persist_score(name,case,seed,pred,record=None):
         key=(name,case["id"],seed)
@@ -300,7 +391,7 @@ def run(args):
                 for seed in seeds:
                     key=(name,case["id"],seed)
                     if key in existing:
-                        record=pred_by_key[key]; pred={k:record.get(k) for k in ("raw","error","usage","latency_s")}
+                        record=pred_by_key[key]; pred={k:v for k,v in record.items() if k not in ("model","case_id","seed")}
                         persist_score(name,case,seed,pred,record)
                     else:
                         persist_score(name,case,seed,prediction_for(specs[name],case,seed,models_path,sampling))
@@ -315,6 +406,11 @@ def optional_stages(out, ec, specs, names, cases, eval_path):
         cache_path=out/"judge.jsonl"; cache_rows=lines(cache_path)
         cached={r.get("key"):r for r in cache_rows if any(r.get(k) is not None for k in ("edit_acceptability","question_acceptability")) or r.get("error")}
         credited={(r.get("key"),r.get("model")) for r in cache_rows}
+        second=judge.get("second") or {}
+        second_env=str(second.get("api_key_env") or ""); second_key=os.getenv(second_env,"") if second_env else ""
+        second_path=out/"judge_second.jsonl"; second_rows=lines(second_path) if second else []
+        second_cached={r.get("key"):r for r in second_rows if any(r.get(k) is not None for k in ("edit_acceptability","question_acceptability")) or r.get("error")}
+        second_credited={(r.get("key"),r.get("model")) for r in second_rows}
         scores=latest(lines(out/"scores.jsonl")); max_cases=int(judge.get("max_cases",200))
         # Score rows omit the prompt (about 280k characters per case); look it up from the dataset.
         prompts={c["id"]:c["messages"][0]["content"] for c in cases}
@@ -357,7 +453,7 @@ def optional_stages(out, ec, specs, names, cases, eval_path):
                             try:
                                 response=httpx.post(judge.get("base_url","https://openrouter.ai/api/v1").rstrip("/")+"/chat/completions",headers={"Authorization":"Bearer "+api_key},json={"model":judge.get("model"),"messages":[{"role":"user","content":prompt}],"temperature":0,**({"provider":judge["provider"]} if judge.get("provider") else {})},timeout=120)
                                 response.raise_for_status(); raw=response.json()["choices"][0]["message"]["content"]
-                                obj=json.loads(raw[raw.find("{"):raw.rfind("}")+1]); cached[digest]={"key":digest,field:1.0 if obj.get("acceptable") is True else 0.0,"reason":obj.get("reason")}
+                                verdict, reason=judge_verdict(raw); cached[digest]={"key":digest,field:verdict,"reason":reason}
                             except Exception as e: cached[digest]={"key":digest,"error":str(e)}
                         if field not in cached[digest] and not cached[digest].get("error"):
                             # A prior entry can answer the same prompt while carrying
@@ -367,6 +463,21 @@ def optional_stages(out, ec, specs, names, cases, eval_path):
                             entry={**cached[digest],"model":model}
                             with open(cache_path,"a",encoding="utf-8") as f: f.write(json.dumps(entry,ensure_ascii=False)+"\n")
                             credited.add((digest,model))
+                        if second_key:
+                            if digest not in second_cached:
+                                try:
+                                    payload={"model":second.get("model"),"messages":[{"role":"user","content":prompt}],"temperature":0}
+                                    if second.get("provider"): payload["provider"]=second["provider"]
+                                    response=httpx.post(str(second.get("base_url","")).rstrip("/")+"/chat/completions",headers={"Authorization":"Bearer "+second_key},json=payload,timeout=120)
+                                    response.raise_for_status(); raw=response.json()["choices"][0]["message"]["content"]
+                                    verdict, reason=judge_verdict(raw); second_cached[digest]={"key":digest,field:verdict,"reason":reason}
+                                except Exception as e: second_cached[digest]={"key":digest,"error":str(e)}
+                            if field not in second_cached[digest] and not second_cached[digest].get("error"):
+                                second_cached[digest][field]=second_cached[digest].get("edit_acceptability",second_cached[digest].get("question_acceptability"))
+                            if (digest,model) not in second_credited:
+                                entry={**second_cached[digest],"model":model}
+                                with open(second_path,"a",encoding="utf-8") as f: f.write(json.dumps(entry,ensure_ascii=False)+"\n")
+                                second_credited.add((digest,model))
     wc=ec.get("whitecircle",{})
     if wc.get("enabled"):
         for model in names:

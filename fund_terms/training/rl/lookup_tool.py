@@ -60,6 +60,9 @@ _TAG = re.compile(r"^\[([A-Za-z0-9][A-Za-z0-9._:/-]*)\]\s*(.*)$")
 # A bracketed line that is not a tag: checkbox noise, dropped so it cannot glue onto a clause.
 _BRACKETED = re.compile(r"^\[[^\]]*\]")
 _REVIEW_DATE = re.compile(r"(?:Data de revisão|Review date)\s*:\s*(\d{4}-\d{2}-\d{2})")
+# The prompt template ends with the review date after the filing (casegen prompts.py): it is the prompt's own line,
+# not document evidence, so it is cut from the searchable document text.
+_DATE_TRAILER = re.compile(r"\n*[ \t]*(?:Data de revisão|Review date)[ \t]*:[ \t]*\d{4}-\d{2}-\d{2}[ \t]*\s*\Z")
 _WHITESPACE = re.compile(r"\s+")
 
 
@@ -101,7 +104,8 @@ def _sections(prompt: str) -> tuple[list[str], str]:
     rules = lines[(context + 1) if context is not None else 0 : document if document is not None else len(lines)]
     if document is None:
         return rules, ""
-    return rules, prompt[starts[document] + len(lines[document]) :]
+    text = prompt[starts[document] + len(lines[document]) :]
+    return rules, _DATE_TRAILER.sub("", text)
 
 
 def _source(rules: list[str]) -> str:
@@ -155,8 +159,8 @@ def build_packet(case: dict) -> Packet:
     """Rule ID -> entry for the case's rules, with the case document attached for quote searches."""
     prompt = case_prompt(case)
     rules, document_text = _sections(prompt)
-    found_date = _REVIEW_DATE.search(prompt)
-    date = case.get("review_date") or (found_date.group(1) if found_date else None)
+    dates = _REVIEW_DATE.findall(prompt)
+    date = case.get("review_date") or (dates[-1] if dates else None)  # the trailer is the last such line
     packet = Packet()
     packet.document = Document(document_text, _document_source(document_text), date)
     source = _source(rules)
@@ -255,7 +259,7 @@ def lookup_quote(packet: dict[str, dict], quote) -> dict:
     """The document paragraph that contains ``quote`` (whitespace/NFKC-normalized), or a miss.
 
     The quote must appear verbatim (case included). The returned passage is the original text of
-    the blank-line-delimited block, line breaks untouched, so a finding can quote it back.
+    the blank-line-delimited block(s) the quote touches, line breaks untouched, so a finding can quote it back.
     """
     document = getattr(packet, "document", None)
     normalized_quote = _normalize_quote(quote)
@@ -276,7 +280,10 @@ def lookup_quote(packet: dict[str, dict], quote) -> dict:
     char_end = ends[found_at + len(normalized_quote) - 1]
     blocks = _blocks(document.text)
     paragraph = _paragraph_of(blocks, char_start)
-    block_start, block_end = blocks[paragraph] if blocks else (char_start, char_end)
+    # A quote that runs across blank lines returns every block it touches, so the reply holds the whole quote.
+    last = _paragraph_of(blocks, max(char_start, char_end - 1))
+    block_start = blocks[paragraph][0] if blocks else char_start
+    block_end = blocks[last][1] if blocks else char_end
     return {
         "found": True,
         "kind": "document",
@@ -284,6 +291,7 @@ def lookup_quote(packet: dict[str, dict], quote) -> dict:
         "passage": document.text[block_start:block_end].rstrip("\n"),
         "location": {
             "paragraph": paragraph,
+            "paragraph_end": last,
             "line": document.text.count("\n", 0, char_start) + 1,
             "char_start": char_start,
             "char_end": char_end,

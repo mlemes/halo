@@ -35,3 +35,16 @@ def test_no_weights_at_all_fails(tmp_path):
     result = _run(tmp_path)
     assert result.returncode != 0
     assert "missing" in (result.stderr + result.stdout)
+
+
+def test_a_shard_cut_short_after_its_header_fails(tmp_path):
+    """The header of a truncated shard is intact; only the payload size against the tensors' offsets shows it."""
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "nemotron_h"}))
+    _write_safetensors(tmp_path / "model.safetensors", ["a.weight", "b.weight"])
+    full = (tmp_path / "model.safetensors").read_bytes()
+    (tmp_path / "model.safetensors").write_bytes(full[:-2])
+    result = _run(tmp_path)
+    assert result.returncode != 0
+    assert "payload" in (result.stderr + result.stdout)
+    (tmp_path / "model.safetensors").write_bytes(full + b"\0\0")  # trailing bytes no tensor owns
+    assert _run(tmp_path).returncode != 0

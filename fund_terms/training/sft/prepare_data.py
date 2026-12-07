@@ -23,12 +23,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import shutil
 
 # The published dataset and the revision the SFT stage reads (`fund_terms/dataset/TRAINING_DATASET.md`).
 HF_DATASET = "gambitech/whitecircle-halo-finance-2026"
-HF_REVISION = "7124749721ec586f3cd35d0381e58abe4e3e64ac"
+HF_REVISION = "4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b"
 HF_SUBDIR = "fund-terms-review/sft-2026-12-06"
 HF_FILES = ("train.jsonl", "validation.jsonl", "SHA256SUMS")
 
@@ -247,16 +248,36 @@ def _preparation_id(split_sha256: dict[str, str], max_length: int, tokenizer_nam
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def _same_file(first: pathlib.Path, second: pathlib.Path) -> bool:
+    """The same path after resolving links, or the same inode (a hard link resolves to a different path)."""
+    if first.resolve() == second.resolve():
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
 def _check_report_path(report_path: pathlib.Path, source_dir: pathlib.Path, out_dir: pathlib.Path) -> None:
-    """Refuse a report path that aliases an input split or any output, which would truncate a 1.8 GB file."""
+    """Refuse a report path that aliases an input file or any output, which would truncate a 1.8 GB file."""
     resolved = report_path.resolve()
-    for split in SPLITS:
-        for path in (source_dir / f"{split}.jsonl", out_dir / f"{split}.jsonl"):
-            if resolved == path.resolve():
-                raise ValueError(f"{report_path} is {path}: write the report somewhere else")
+    guarded = [source_dir / name for name in (*(f"{split}.jsonl" for split in SPLITS), "test.jsonl", "SHA256SUMS")]
+    guarded += [out_dir / f"{split}.jsonl" for split in SPLITS]
+    for path in guarded:
+        if _same_file(report_path, path):
+            raise ValueError(f"{report_path} is {path}: write the report somewhere else")
     saved = (out_dir / SAVED_DATASET_DIR).resolve()
     if resolved == saved or saved in resolved.parents:
         raise ValueError(f"{report_path} is inside the saved DatasetDict {saved}: write the report somewhere else")
+
+
+def _hash_tree(root: pathlib.Path) -> dict[str, str]:
+    """``{relative path: sha256}`` of the files Halo reads from the saved DatasetDict (the marker file excluded)."""
+    return {
+        str(path.relative_to(root)): _sha256(path)
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path.name != "preparation_id.txt"
+    }
 
 
 def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=None, limit=None,
@@ -281,9 +302,14 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
     report_path = pathlib.Path(report_path) if report_path else out_dir / "length_report.json"
     out_dir.mkdir(parents=True, exist_ok=True)
     # The second pass writes each split beside the file it reads it from, so writing over the source would truncate it.
-    if any((out_dir / f"{split}.jsonl").resolve() == (directory / f"{split}.jsonl").resolve()
-           for split in SPLITS):
+    if any(_same_file(out_dir / f"{split}.jsonl", directory / f"{split}.jsonl")
+           for split in SPLITS if (out_dir / f"{split}.jsonl").exists()):
         raise ValueError(f"{out_dir} holds the source files: write the kept rows to another directory")
+    # The saved tree is replaced (or removed) below, so a source that lives inside it would be deleted with it.
+    saved_resolved = saved_dir.resolve()
+    if directory.resolve() == saved_resolved or saved_resolved in directory.resolve().parents:
+        raise ValueError(f"the source {directory} is inside {saved_dir}, which this run replaces: move the source "
+                         "or write to another --out")
     _check_report_path(report_path, directory, out_dir)
 
     measured: list[dict] = []
@@ -319,10 +345,12 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
     source_revision = (revision or HF_REVISION) if from_hub else None
     preparation_id = _preparation_id(split_sha256, max_length, tokenizer_name, tokenizer_revision, source_revision)
 
+    arrow_sha256 = None
     if save_to_disk:
         _save_dataset_dict(out_dir)
         saved_dir.mkdir(parents=True, exist_ok=True)
         (saved_dir / "preparation_id.txt").write_text(preparation_id + "\n", encoding="utf-8")
+        arrow_sha256 = _hash_tree(saved_dir)
     elif saved_dir.is_dir():
         shutil.rmtree(saved_dir)
     elif saved_dir.exists():
@@ -337,6 +365,8 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
         "preparation_id": preparation_id,
         "split_sha256": split_sha256,
         "hf_dataset": bool(save_to_disk),
+        # The files Halo actually reads; the JSONL hashes above cover only what they were written from.
+        "hf_dataset_sha256": arrow_sha256 if save_to_disk else None,
         "source_revision": source_revision or "local",
     }
     if limit is not None:

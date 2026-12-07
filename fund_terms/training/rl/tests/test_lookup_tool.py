@@ -192,3 +192,36 @@ def test_policies_keep_three_named_policies_and_the_free_slug_example():
     assert "quoted source span" in text and "current_span" in text
     example = next(item for item in invented["allowed_content"] if "condicoes-resgate-fundos-investidos" in item)
     assert "edit.current_span" in example and "cvm175-pg-art40-inc1" in example and "verbatim" in example
+
+
+# ------------------------------------------------------- review round 2 (M11, M12)
+
+
+def test_review_date_trailer_is_not_document_evidence(conflict_case):
+    """The prompt's last line (``Data de revisão: ...``) follows the filing but is not part of it."""
+    packet = lt.build_packet(conflict_case)
+    assert "Data de revisão" not in packet.document.text
+    assert packet.document.date == "2024-05-01"
+    out = lt.lookup_quote(packet, "Data de revisão: 2024-05-01")
+    assert out == {"found": False, "quote": "Data de revisão: 2024-05-01", "error": "not_found"}
+    us = lt.build_packet(make_case("us-x", "conflict", country="US"))
+    assert "Review date" not in us.document.text and us.document.date == "2024-05-01"
+
+
+def test_filing_that_mentions_a_review_date_keeps_the_trailer_date():
+    case = make_case("dated-x", "conflict", review_date="2024-05-01", extra_doc="Review date: 1999-01-01 (draft)")
+    packet = lt.build_packet({**case, "review_date": None})
+    assert packet.document.date == "2024-05-01"
+    assert "1999-01-01" in packet.document.text  # real filing text stays searchable
+
+
+def test_quote_across_paragraphs_returns_every_block_it_touches(conflict_case):
+    packet = lt.build_packet(conflict_case)
+    quote = "applies to the fee.\n\n[ X ] Aprovado\n\n[c-2] Clause two"
+    out = lt.lookup_quote(packet, quote)
+    assert out["found"] is True
+    assert out["location"]["paragraph"] == 0 and out["location"]["paragraph_end"] == 2
+    for part in ("applies to the fee.", "[ X ] Aprovado", "Clause two of conflict-x"):
+        assert part in out["passage"]
+    single = lt.lookup_quote(packet, "alpha beta gamma delta")
+    assert single["location"]["paragraph_end"] == single["location"]["paragraph"]

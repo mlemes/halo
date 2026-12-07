@@ -1,24 +1,41 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Build a 17M-parameter random Nemotron-H with the pinned Lightning tokenizer and chat template (Halo test helper)."""
-import sys, json
-sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[3]))
-from transformers import AutoTokenizer
-from tests.common import tiny_models as tm
-fams = [n for n in dir(tm) if n.isupper() and isinstance(getattr(tm, n), dict) and "nemotron_h" in getattr(tm, n)]
-print("dicts with nemotron_h:", fams)
-fam = None
-for n in fams:
-    v = getattr(tm, n)["nemotron_h"]
-    if isinstance(v, tm.TinyFamily): fam = v; print("using", n); break
-tok = AutoTokenizer.from_pretrained("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", revision="a9904d24bcc1d289a1950fa9d2b978c47cf903b9")
+"""Build a tiny random Nemotron-H of Lightning's shape with the pinned Lightning tokenizer and chat template.
+
+The model is Halo's ``TINY_NEMOTRON_H_NO_LATENT_FAMILY`` (``tests/common/tiny_models.py``): "Nemotron 3.5 Lightning's
+shape: no latent, so the wire and the experts run at the hidden state's width". The latent variant has ``moe_latent_size``
+set and extra projections Lightning does not have; this script refuses a config that sets it.
+"""
+import json
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3]))
+import torch  # noqa: E402
+from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: E402
+
+from tests.common import tiny_models as tm  # noqa: E402
+
+TOKENIZER = "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
+TOKENIZER_REVISION = "a9904d24bcc1d289a1950fa9d2b978c47cf903b9"
+
+tok = AutoTokenizer.from_pretrained(TOKENIZER, revision=TOKENIZER_REVISION)
 out = sys.argv[1]
-tm.build_tiny_family_checkpoint(fam, out, tok)
+tm.build_tiny_family_checkpoint(tm.TINY_NEMOTRON_H_NO_LATENT_FAMILY, out, tok)
 tok.save_pretrained(out)
 cfg = json.load(open(out + "/config.json"))
-print({k: cfg.get(k) for k in ["model_type","hidden_size","num_hidden_layers","n_routed_experts","layers_block_type","hybrid_override_pattern","vocab_size"]})
-import torch
-from transformers import AutoModelForCausalLM
-m = AutoModelForCausalLM.from_pretrained(out)
-print("params", sum(p.numel() for p in m.parameters()))
-names = sorted({n.split(".")[-1] for n, _ in m.named_modules()})
-print("leaf module names", names)
+assert cfg.get("moe_latent_size") is None, f"the tiny model must have no latent projections: {cfg.get('moe_latent_size')}"
+model = AutoModelForCausalLM.from_pretrained(out)
+latent = [name for name, _ in model.named_parameters() if "latent" in name]
+assert not latent, f"latent projections in a no-latent family: {latent[:3]}"
+print(
+    json.dumps(
+        {
+            "family": "TINY_NEMOTRON_H_NO_LATENT_FAMILY",
+            "model_type": cfg["model_type"],
+            "moe_latent_size": cfg.get("moe_latent_size"),
+            "layers_block_type": cfg.get("layers_block_type"),
+            "n_routed_experts": cfg.get("n_routed_experts"),
+            "params": sum(p.numel() for p in model.parameters()),
+        }
+    )
+)

@@ -4,6 +4,7 @@ import copy
 import json
 import subprocess
 import sys
+import pytest
 
 import build_groups as bg
 from conftest import RL_DIR, good_final, history_for, make_case, make_rollout, wc_row, write_jsonl, wrong_overall_final
@@ -15,6 +16,11 @@ G = 4
 def word_counter(messages, tools):
     """A cheap stand-in for a chat-template tokenizer: words in the rendered messages and tools."""
     return len(json.dumps([messages, tools]).split())
+
+
+def word_measurer(prompt, finals, tools):
+    """A stand-in for ``build_groups.halo_measurer``: ``(prompt tokens, [completion tokens])``."""
+    return word_counter(prompt, tools), [len(final.split()) for final in finals]
 
 
 def priced(rollout):
@@ -143,7 +149,7 @@ def test_cli_default_group_size_writes_no_arms_when_nothing_kept(tmp_path, capsy
     write_jsonl(wp, [wc_row(bg.to_unscored_rows([rollout])[0], [1.0] * 2)])
     arms = tmp_path / "arms"
     base = ["merge", "--rollouts", str(rp), "--cases", str(cp), "--wc-scored",
-            str(wp), "--out-dir", str(arms)]
+            str(wp), "--out-dir", str(arms), "--cases-sha256", bg.file_sha256(cp)]
 
     assert bg.main([*base, "--group-size", "2"]) == 0
     assert (arms / "arm_a.jsonl").exists() and (arms / "arm_b.jsonl").exists()
@@ -152,8 +158,8 @@ def test_cli_default_group_size_writes_no_arms_when_nothing_kept(tmp_path, capsy
     base[base.index(str(arms))] = str(default)
     assert bg.main(base) == 1
     assert "no groups kept" in capsys.readouterr().err
-    assert not (default / "arm_a.jsonl").exists() and not (default / "arm_b.jsonl").exists()
-    report = json.loads((default / "report.json").read_text(encoding="utf-8"))
+    assert not default.exists()
+    report = json.loads((tmp_path / "default.report.failed.json").read_text(encoding="utf-8"))
     assert report["kept"] == 0 and report["group_size"] == 4
 
 
@@ -161,7 +167,7 @@ def test_cli_max_prompt_tokens_without_tokenizer_exits_2(tmp_path):
     out = tmp_path / "arms"
     proc = subprocess.run(
         [sys.executable, "build_groups.py", "merge", "--rollouts", "r", "--cases", "c",
-         "--wc-scored", "w", "--out-dir", str(out), "--max-prompt-tokens", "100"],
+         "--wc-scored", "w", "--out-dir", str(out), "--max-prompt-tokens", "100", "--cases-sha256", "0"],
         cwd=RL_DIR, capture_output=True, text=True, timeout=120,
     )
     assert proc.returncode == 2 and "--tokenizer" in proc.stderr
@@ -182,7 +188,7 @@ def test_overlength_groups_drop_from_both_arms_and_are_reported():
 
     arm_a, arm_b, report = bg.merge(
         [short_rollout, long_rollout], [short_case, long_case], wc,
-        token_counter=word_counter, max_prompt_tokens=cap,
+        measurer=word_measurer, max_prompt_tokens=cap,
     )
 
     assert report["dropped"]["overlength"] == 1 and report["kept"] == 1
@@ -192,41 +198,104 @@ def test_overlength_groups_drop_from_both_arms_and_are_reported():
         "counted": 1,
         "max_prompt_tokens_seen": short_tokens,
         "mean_prompt_tokens": short_tokens,
-        "max_completion_tokens_seen": word_counter(
-            [{"role": "assistant", "content": good_final(short_case)}], []
-        ),
+        "max_completion_tokens_seen": len(good_final(short_case).split()),
         "cap": cap,
+        "completion_cap": None,
     }
 
 
-def test_length_is_null_and_not_dropped_without_both_settings():
+def test_overlong_completion_drops_the_group_from_both_arms():
+    """A completion over the cap would be cut by Halo, losing the tail of the scored JSON."""
+    ok_case, ok_rollout = one_case("cap-ok-0")
+    long_case, long_rollout = one_case("cap-long-0")
+    long_rollout["completions"] = [*long_rollout["completions"][:3], good_final(long_case) + " pad" * 400]
+    wc = [priced(ok_rollout), priced(long_rollout)]
+    cap = len(good_final(ok_case).split()) + 10
+
+    arm_a, arm_b, report = bg.merge(
+        [ok_rollout, long_rollout], [ok_case, long_case], wc, measurer=word_measurer, max_completion_tokens=cap
+    )
+
+    assert report["kept"] == 1 and report["dropped"]["overlength_completion"] == 1
+    assert [r["prompt"] for r in arm_a] == [r["prompt"] for r in arm_b] == [ok_rollout["prompt"]]
+    assert report["lengths"]["completion_cap"] == cap and report["lengths"]["max_completion_tokens_seen"] <= cap
+
+
+def test_length_is_null_and_not_dropped_without_a_measurer():
     case, rollout = one_case("len-unmeasured-0", extra_doc=" ".join(["padding"] * 300))
-    _, _, report = bg.merge([rollout], [case], [priced(rollout)], token_counter=word_counter)
-    assert report["lengths"] is None and report["dropped"]["overlength"] == 0 and report["kept"] == 1
+    _, _, report = bg.merge([rollout], [case], [priced(rollout)], measurer=word_measurer)
+    assert report["lengths"]["cap"] is None and report["lengths"]["counted"] == 1  # measured, nothing capped
+    assert report["dropped"]["overlength"] == 0 and report["kept"] == 1
 
     _, _, report = bg.merge([rollout], [case], [priced(rollout)])
     assert report["lengths"] is None and report["kept"] == 1
 
 
-def test_token_counter_renders_with_thinking_off(monkeypatch):
-    """The cap is counted on the render the collector served with (enable_thinking=False)."""
-    import sys
-    import types
+# ----------------------------------------------- round 2: pinned cases (M5), atomic publish (M10)
 
-    import build_groups as bg
 
+def _merge_argv(tmp_path, case, rollout, out, *, pin=None):
+    rp, cp, wp = tmp_path / "rollouts.jsonl", tmp_path / "cases.jsonl", tmp_path / "wc.jsonl"
+    write_jsonl(rp, [rollout])
+    write_jsonl(cp, [case])
+    write_jsonl(wp, [priced(rollout)])
+    return ["merge", "--rollouts", str(rp), "--cases", str(cp), "--wc-scored", str(wp), "--out-dir", str(out),
+            "--cases-sha256", pin or bg.file_sha256(cp)]
+
+
+def test_merge_refuses_a_case_file_other_than_the_pinned_train_file(tmp_path, capsys):
+    case, rollout = one_case("pin-0")
+    out = tmp_path / "arms"
+    argv = _merge_argv(tmp_path, case, rollout, out, pin="0" * 64)
+    assert bg.main(argv) == 2 and "pinned" in capsys.readouterr().err and not out.exists()
+
+
+def test_merge_refuses_rollouts_collected_from_other_cases(tmp_path, capsys):
+    case, rollout = one_case("pin-1")
+    out = tmp_path / "arms"
+    argv = _merge_argv(tmp_path, case, rollout, out)
+    (tmp_path / "rollouts.jsonl.manifest.json").write_text(json.dumps({"cases_sha256": "f" * 64}), encoding="utf-8")
+    assert bg.main(argv) == 2 and "collected from cases" in capsys.readouterr().err and not out.exists()
+
+
+def test_merge_accepts_a_matching_manifest_and_records_the_pin(tmp_path):
+    case, rollout = one_case("pin-2")
+    out = tmp_path / "arms"
+    argv = _merge_argv(tmp_path, case, rollout, out)
+    (tmp_path / "rollouts.jsonl.manifest.json").write_text(json.dumps({"cases_sha256": argv[-1]}), encoding="utf-8")
+    assert bg.main(argv) == 0
+    assert json.loads((out / "report.json").read_text(encoding="utf-8"))["cases_sha256"] == argv[-1]
+
+
+def test_a_failed_remerge_keeps_the_previous_matching_pair(tmp_path, monkeypatch):
+    case, rollout = one_case("atomic-0")
+    out = tmp_path / "arms"
+    argv = _merge_argv(tmp_path, case, rollout, out)
+    assert bg.main(argv) == 0
+    before = {name: (out / name).read_bytes() for name in ("arm_a.jsonl", "arm_b.jsonl", "report.json")}
+
+    real = bg._write_jsonl
     calls = []
 
-    class FakeTokenizer:
-        @classmethod
-        def from_pretrained(cls, path):
-            return cls()
+    def flaky(path, rows):
+        calls.append(path)
+        if len(calls) == 2:  # arm_b of the second merge
+            raise OSError("disk full")
+        real(path, rows)
 
-        def apply_chat_template(self, messages, **kwargs):
-            calls.append(kwargs)
-            return [0, 1, 2]
+    monkeypatch.setattr(bg, "_write_jsonl", flaky)
+    with pytest.raises(OSError):
+        bg.main(argv)
+    assert {name: (out / name).read_bytes() for name in before} == before
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []  # no staging debris
 
-    monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(AutoTokenizer=FakeTokenizer))
-    count = bg._token_counter_from_path("/nowhere")
-    assert count([{"role": "user", "content": "x"}], [{"type": "function"}]) == 3
-    assert calls[0]["enable_thinking"] is False and calls[0]["tools"] and calls[0]["add_generation_prompt"] is True
+
+def test_a_rerun_with_nothing_kept_leaves_the_old_pair_and_notes_the_failure(tmp_path):
+    case, rollout = one_case("atomic-1")
+    out = tmp_path / "arms"
+    argv = _merge_argv(tmp_path, case, rollout, out)
+    assert bg.main(argv) == 0
+    before = (out / "report.json").read_bytes()
+    assert bg.main([*argv, "--group-size", "2"]) == 1  # group size 2 matches no 4-completion rollout
+    assert (out / "report.json").read_bytes() == before
+    assert json.loads((tmp_path / "arms.report.failed.json").read_text(encoding="utf-8"))["kept"] == 0

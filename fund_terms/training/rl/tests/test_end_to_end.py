@@ -4,6 +4,7 @@ import sys
 
 import pytest
 
+from build_groups import file_sha256
 import build_groups as bg
 import collect_rollouts as cr
 from conftest import RL_DIR, make_case, make_cases, read_jsonl, write_jsonl
@@ -21,7 +22,7 @@ def cli(*args):
 @pytest.fixture
 def pipeline(tmp_path, mock_server, cases_path):
     out = tmp_path / "rollouts.jsonl"
-    res = cr.run(cases_path, out, base_url=mock_server.base_url, model="mock-model", n_cases=9, seed=2, group_size=G)
+    res = cr.run(cases_path, out, base_url=mock_server.base_url, model="mock-model", revision="r1", n_cases=9, seed=2, group_size=G)
     assert res["written"] == 9 and res["failed"] == 0
     unscored, wc, d = tmp_path / "unscored.jsonl", tmp_path / "wc.jsonl", tmp_path / "arms"
     cli("prepare", "--rollouts", out, "--out", unscored)
@@ -33,7 +34,8 @@ def pipeline(tmp_path, mock_server, cases_path):
     rows[0]["completions"] = rows[0]["completions"][:3]  # group 1: Halo dropped one completion
     rows[0]["rewards"] = rows[0]["rewards"][:3]
     write_jsonl(wc, rows)
-    cli("merge", "--rollouts", out, "--cases", cases_path, "--wc-scored", wc, "--out-dir", d)
+    cli("merge", "--rollouts", out, "--cases", cases_path, "--wc-scored", wc, "--out-dir", d,
+        "--cases-sha256", file_sha256(cases_path))
     return dict(d=d, rollouts=read_jsonl(out), missing=missing, incomplete=incomplete, server=mock_server)
 
 
@@ -92,7 +94,7 @@ def test_rollout_balance_and_lookup_requests(pipeline):
 
 def test_resumable_second_run_writes_nothing(tmp_path, mock_server, cases_path):
     out = tmp_path / "r.jsonl"
-    kw = dict(base_url=mock_server.base_url, model="m", n_cases=6, seed=1, group_size=2)
+    kw = dict(base_url=mock_server.base_url, model="m", revision="r1", n_cases=6, seed=1, group_size=2)
     assert cr.run(cases_path, out, **kw)["written"] == 6
     text = out.read_text()
     res = cr.run(cases_path, out, **kw)
@@ -106,7 +108,7 @@ def test_failure_isolation_end_to_end(tmp_path, mock_server):
     write_jsonl(cp, [make_case("clean-0", "clean"), make_case("conflict-0", "conflict", extra_doc="FAIL_ME"),
                      make_case("missing-0", "missing_evidence")])
     out = tmp_path / "r.jsonl"
-    res = cr.run(cp, out, base_url=mock_server.base_url, model="m", n_cases=3, seed=0, group_size=2)
+    res = cr.run(cp, out, base_url=mock_server.base_url, model="m", revision="r1", n_cases=3, seed=0, group_size=2)
     assert res["written"] == 2 and res["failed"] == 1
     errs = read_jsonl(str(out) + ".errors.jsonl")
     assert [e["case_id"] for e in errs] == ["conflict-0"]
@@ -120,7 +122,7 @@ def test_miss_lookup_for_unknown_id_end_to_end(tmp_path, mock_server):
     cp = tmp_path / "c.jsonl"
     write_jsonl(cp, [make_case("conflict-0", "conflict", extra_doc="LOOKUP_UNKNOWN")])
     out = tmp_path / "r.jsonl"
-    cr.run(cp, out, base_url=mock_server.base_url, model="m", n_cases=1, seed=0, group_size=2)
+    cr.run(cp, out, base_url=mock_server.base_url, model="m", revision="r1", n_cases=1, seed=0, group_size=2)
     (row,) = read_jsonl(out)
     assert row["lookup_hit"] is False
     reply = json.loads(row["prompt"][2]["content"])

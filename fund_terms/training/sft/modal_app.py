@@ -5,6 +5,7 @@ an ephemeral Modal job; results are returned to the local terminal and written t
 the volumes.
 
     modal run fund_terms/training/sft/modal_app.py --stage size --max-length 131072
+    modal run fund_terms/training/sft/modal_app.py --stage size --max-length 32768     # the memtest's own width
     modal run fund_terms/training/sft/modal_app.py --stage memtest --max-length 32768
     modal run fund_terms/training/sft/modal_app.py --stage train --max-length 32768 --run-name lora-v1
 
@@ -14,6 +15,10 @@ for the memory test). Halo's ``output_dir`` therefore stays empty when torchrun 
 Halo refuses a non-empty one (``halo/entrypoints/run_setup.py``), and rerunning the same
 run name no longer overwrites the earlier attempt's config or record.
 
+The memtest and train stages read every row in the prepared data, so the data must have been prepared at a ceiling no
+wider than the width under test (rows above it are dropped and recorded); the memtest checks that before it starts
+the 8 GPUs, not after.
+
 The Halo checkout, including ``scripts/training/sft.py``, lives inside the image.
 Set ``HALO_DIR`` when the checkout is mounted somewhere else.
 """
@@ -21,7 +26,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -39,7 +46,7 @@ HALO_DIR = os.environ.get("HALO_DIR", "/workspace")
 SFT_SCRIPT = f"{HALO_DIR}/scripts/training/sft.py"
 
 DATASET_REPO = "gambitech/whitecircle-halo-finance-2026"
-DATASET_REVISION = "7124749721ec586f3cd35d0381e58abe4e3e64ac"
+DATASET_REVISION = "4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b"
 DATASET_PATH = "fund-terms-review/sft-2026-12-06"
 
 MODEL = "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
@@ -59,7 +66,8 @@ REPORT_REVISION_KEYS = ("source_revision", "hf_revision", "dataset_revision", "r
 SECONDS_BETWEEN_MEMORY_SAMPLES = 2.0
 
 # Runs in the container after training: validates the weight index and every shard it names, without a GPU and
-# without torch or safetensors (the safetensors header is JSON behind a u64 length). A full reload and a forward
+# without torch or safetensors (the safetensors header is JSON behind a u64 length; every tensor's offsets must tile
+# the payload, so a truncated shard fails here). A full reload and a forward
 # pass need the 8 GPUs the job holds, so they are not part of this check.
 RELOAD_CHECK = """
 import json
@@ -97,9 +105,30 @@ def shard_tensor_names(path):
         if header_bytes > size - 8:
             raise ValueError(f"{path} declares a {header_bytes}-byte header but holds {size} bytes")
         header_json = handle.read(header_bytes)
-    names = set(json.loads(header_json.decode("utf-8")))
-    names.discard("__metadata__")
-    return names
+    if len(header_json) != header_bytes:
+        raise ValueError(f"{path} ends inside its header")
+    header = json.loads(header_json.decode("utf-8"))
+    header.pop("__metadata__", None)
+    # The payload must be exactly what the tensors' offsets cover: a file cut short (or padded) after its header still
+    # has a valid header, which is all a header-only read would see. This is what safetensors' own open checks.
+    payload = size - 8 - header_bytes
+    spans = []
+    for name, info in header.items():
+        try:
+            begin, end = info["data_offsets"]
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"{path}: tensor {name} has no data_offsets")
+        if not (0 <= begin <= end <= payload):
+            raise ValueError(f"{path}: tensor {name} spans bytes {begin}-{end} but the payload holds {payload}")
+        spans.append((begin, end))
+    covered = 0
+    for begin, end in sorted(spans):
+        if begin != covered:
+            raise ValueError(f"{path}: payload has a gap or overlap at byte {covered}")
+        covered = end
+    if covered != payload:
+        raise ValueError(f"{path}: tensors cover {covered} bytes but the payload holds {payload}")
+    return set(header)
 
 
 if weight_map is None:
@@ -270,6 +299,51 @@ def train_config(
     return derive_config(base, overrides)
 
 
+def resolve_resume(run_dir: Path | str, resume: str) -> str:
+    """The checkpoint directory ``--resume`` names, as an absolute path under ``run_dir``.
+
+    ``checkpoint-25`` is taken relative to the run's own directory, not to the job's working directory; a path must
+    lie inside ``run_dir``. The checkpoint has to be complete (a ``trainer_state.json`` beside its weights)."""
+    if not resume:
+        return ""
+    run_dir = Path(run_dir).resolve()
+    path = Path(resume)
+    path = (path if path.is_absolute() else run_dir / path).resolve()
+    if path.parent != run_dir or not path.name.startswith("checkpoint-") or not path.name[len("checkpoint-"):].isdigit():
+        raise ValueError(f"--resume {resume!r} must be checkpoint-<step> inside {run_dir}")
+    if not path.is_dir():
+        raise FileNotFoundError(f"{path} does not exist; --resume continues a checkpoint of the same --run-name")
+    if not (path / "trainer_state.json").is_file():
+        raise FileNotFoundError(f"{path} has no trainer_state.json, so it is not a complete checkpoint")
+    return str(path)
+
+
+def acquire_run_lock(attempts_root: Path | str, attempt_id: str) -> Path:
+    """Claim a run name for one attempt with an exclusive ACTIVE file in its attempt directory.
+
+    Two jobs on one ``--run-name`` would share ``/checkpoints/<run>``; the second finds ACTIVE and stops. The lock is
+    released when the attempt ends; one left by a killed container names its attempt so it can be deleted by hand.
+    Volume writes reach another container only on ``commit``/``reload``, so this narrows the race, not closes it."""
+    attempts_root = Path(attempts_root)
+    attempts_root.mkdir(parents=True, exist_ok=True)
+    lock = attempts_root / "ACTIVE"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        holder = lock.read_text(encoding="utf-8").strip() if lock.is_file() else "unknown"
+        raise ValueError(
+            f"{lock} says attempt {holder} is using this run name; wait for it, or delete that file if that attempt "
+            "was killed"
+        ) from None
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(attempt_id + "\n")
+    return lock
+
+
+def release_run_lock(lock: Path | str) -> None:
+    Path(lock).unlink(missing_ok=True)
+
+
 def prepared_dataset_info(max_length: int, exact: bool = False, prepared_dir: Path | str | None = None) -> dict:
     """Verify the prepared split on the volume and return what a run records about it.
 
@@ -310,7 +384,12 @@ def prepared_dataset_info(max_length: int, exact: bool = False, prepared_dir: Pa
             f"{preparation_id!r}: the tree and the report are from different runs; rerun `--stage size`."
         )
     recorded_revision = next((report[key] for key in REPORT_REVISION_KEYS if report.get(key)), None)
-    if recorded_revision is not None and recorded_revision != DATASET_REVISION:
+    if recorded_revision is None:
+        raise ValueError(
+            f"{report_file} records no source revision, so the run could not claim the pinned {DATASET_REVISION}; "
+            "rerun `--stage size` with this checkout."
+        )
+    if recorded_revision != DATASET_REVISION:
         raise ValueError(
             f"the prepared data was measured from revision {recorded_revision}, not the pinned {DATASET_REVISION}; "
             "rerun `--stage size`."
@@ -329,6 +408,20 @@ def prepared_dataset_info(max_length: int, exact: bool = False, prepared_dir: Pa
                 f"{path} is {observed[split]} but {report_file} records {expected[split]} for it: the rows changed "
                 "after they were measured; rerun `--stage size`."
             )
+    arrow_expected = report.get("hf_dataset_sha256")
+    if not isinstance(arrow_expected, dict) or not arrow_expected:
+        raise ValueError(
+            f"{report_file} records no hf_dataset_sha256: the files Halo reads (the Arrow tree) were never hashed; "
+            "rerun `--stage size` with this checkout."
+        )
+    arrow_observed = hash_tree(hf_dataset, exclude=("preparation_id.txt",))
+    if arrow_observed != arrow_expected:
+        changed = sorted(name for name in set(arrow_observed) | set(arrow_expected)
+                         if arrow_observed.get(name) != arrow_expected.get(name))
+        raise ValueError(
+            f"{hf_dataset} differs from what the report hashed ({len(changed)} file(s), e.g. {changed[:3]}): the "
+            "Arrow files Halo trains on changed after they were written; rerun `--stage size`."
+        )
     prepared_max = int(report["max_length"])
     if (exact and prepared_max != max_length) or prepared_max < max_length:
         raise ValueError(
@@ -339,8 +432,9 @@ def prepared_dataset_info(max_length: int, exact: bool = False, prepared_dir: Pa
         "hf_dataset": str(hf_dataset),
         "preparation_id": preparation_id,
         "split_sha256": observed,
+        "hf_dataset_sha256": arrow_observed,
         "prepared_max_length": prepared_max,
-        "source_revision": recorded_revision or "unavailable",
+        "source_revision": recorded_revision,
         "report": report,
     }
 
@@ -357,6 +451,16 @@ def _sha256(path: Path) -> str:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def hash_tree(root: Path | str, exclude: tuple[str, ...] = ()) -> dict[str, str]:
+    """``{relative path: sha256}`` of every file under ``root`` (the Arrow tree Halo reads), minus ``exclude`` names."""
+    root = Path(root)
+    return {
+        str(path.relative_to(root)): _sha256(path)
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path.name not in exclude
+    }
 
 
 def _drop_dropped(value):
@@ -400,12 +504,25 @@ def peak_memory_per_rank(samples: list[list[int]]) -> dict:
     return peaks
 
 
-def _run_torchrun(config: Path) -> int:
+def _run_torchrun(config: Path, log_path: Path | None = None) -> int:
+    """Run Halo's SFT under torchrun. With ``log_path`` the combined output is also kept there: Halo's efficiency
+    numbers are only printed/logged, never written to ``trainer_state.json``, so the console is where they are read."""
     if not Path(SFT_SCRIPT).is_file():
         raise FileNotFoundError(f"{SFT_SCRIPT} not found in the image; set HALO_DIR.")
     command = ["torchrun", "--nproc_per_node=8", SFT_SCRIPT, str(config)]
     print("running:", " ".join(command), flush=True)
-    subprocess.run(command, check=True)
+    if log_path is None:
+        subprocess.run(command, check=True)
+        return 0
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w", encoding="utf-8") as log, subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+    ) as process:
+        for line in process.stdout:
+            sys.stdout.write(line)
+            log.write(line)
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
     return 0
 
 
@@ -433,40 +550,64 @@ def eval_loss_history(history: list | None) -> dict[int, float]:
         if not isinstance(entry, dict) or "eval_loss" not in entry:
             continue
         try:
-            losses[int(entry["step"])] = float(entry["eval_loss"])
+            value = float(entry["eval_loss"])
+            step = int(entry["step"])
         except (KeyError, TypeError, ValueError):
             continue
+        # NaN compares false with everything, so one could win min() by order; inf is no loss either.
+        if math.isfinite(value):
+            losses[step] = value
     return losses
 
 
+def committed_checkpoints(run_dir: Path | str) -> list[tuple[int, Path, dict]]:
+    """``(step, path, trainer_state)`` of each ``checkpoint-*`` whose ``trainer_state.json`` reads, newest first.
+
+    A save interrupted by a kill leaves the newest directory without a state file; looking only at it would lose the
+    run's progress and its evaluations, so the scan goes on to the next older one."""
+    found = []
+    for path in Path(run_dir).glob("checkpoint-*"):
+        suffix = path.name.rsplit("-", 1)[-1]
+        if not path.is_dir() or not suffix.isdigit():
+            continue
+        try:
+            state = read_trainer_state(path)
+        except (FileNotFoundError, ValueError):
+            continue
+        if isinstance(state, dict):
+            found.append((int(suffix), path, state))
+    return sorted(found, key=lambda item: item[0], reverse=True)
+
+
 def select_best_checkpoint(run_dir: Path | str) -> dict:
-    """The lowest evaluation loss Halo logged, and the checkpoint that holds those weights.
+    """The lowest finite evaluation loss Halo logged, and the checkpoint that holds those weights.
 
     Selection happens here, after the run: Halo refuses ``load_best_model_at_end`` for a merged EP LoRA checkpoint
     (halo/trainers/construction/trainer_rules.py, halo/checkpoint/parallel/resume_weights.py), so the trainer keeps
-    the last step and this reads ``eval_loss`` out of each saved ``trainer_state.json``.
+    the last step and this reads ``eval_loss`` out of the newest complete ``trainer_state.json``. A NaN or infinite
+    loss never wins; with no finite loss at all ``best_step`` is None and the caller must fail the run.
     """
     run_dir = Path(run_dir)
-    saved = sorted(
-        (int(path.name.rsplit("-", 1)[-1]), path) for path in run_dir.glob("checkpoint-*") if path.is_dir()
-    )
-    if not saved:
-        return {"best_step": None, "best_checkpoint": None, "reason": f"no checkpoint-* under {run_dir}"}
-    last = saved[-1][1]
-    losses = eval_loss_history(read_trainer_state(last).get("log_history"))
+    complete = committed_checkpoints(run_dir)
+    if not complete:
+        return {"best_step": None, "best_checkpoint": None, "reason": f"no complete checkpoint-* under {run_dir}"}
+    last = complete[0][1]
+    losses = eval_loss_history(complete[0][2].get("log_history"))
     if not losses:
         return {
             "best_step": None,
             "best_checkpoint": None,
-            "reason": f"{last / 'trainer_state.json'} holds no eval_loss (was eval_strategy off?)",
+            "reason": f"{last / 'trainer_state.json'} holds no finite eval_loss (was eval_strategy off, or every "
+            "loss NaN?)",
         }
     best_step = min(losses, key=lambda step: (losses[step], step))
+    saved = {step for step, _, _ in complete}
     result = {
         "best_step": best_step,
         "best_eval_loss": losses[best_step],
         "eval_loss_by_step": {str(step): loss for step, loss in sorted(losses.items())},
-        "saved_steps": [step for step, _ in saved],
-        "best_checkpoint": str(run_dir / f"checkpoint-{best_step}") if best_step in dict(saved) else None,
+        "saved_steps": sorted(saved),
+        "best_checkpoint": str(run_dir / f"checkpoint-{best_step}") if best_step in saved else None,
     }
     if result["best_checkpoint"] is None:
         result["reason"] = (
@@ -477,38 +618,65 @@ def select_best_checkpoint(run_dir: Path | str) -> dict:
 
 
 def last_global_step(run_dir: Path | str) -> int | None:
-    """``global_step`` of the newest checkpoint: how far the run got, resumed or not."""
-    try:
-        return int(read_trainer_state(_last_checkpoint(Path(run_dir))).get("global_step"))
-    except (FileNotFoundError, TypeError, ValueError):
-        return None
+    """``global_step`` of the newest checkpoint with a readable state: how far the run got, resumed or not."""
+    for _, _, state in committed_checkpoints(run_dir):
+        try:
+            return int(state.get("global_step"))
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
-def efficiency_summary(history: list | None) -> dict:
-    """Step time and tokens/s Halo's EfficiencyCallback logged, or why they are missing.
+_CONSOLE_METRICS = {
+    "tokens_per_second_per_gpu": "avg_tokens_per_second",
+    "tokens_per_second_cluster": "avg_cluster_tokens_per_second",
+    "step_time_seconds": "avg_step_time_seconds",
+    "training_peak_allocated_gb": "training_peak_allocated_gb",
+}
 
-    ``enable_efficiency_metrics`` sets ``include_num_input_tokens_seen='all'`` and logs into the trainer state; the
-    callback skips the first two completed steps as warm-up (halo/callbacks/efficiency.py:217), so a run of two steps
-    logs nothing.
+
+def efficiency_summary(history: list | None = None, console_log: str | None = None) -> dict:
+    """Step time and tokens/s Halo's EfficiencyCallback reported, or why they are missing.
+
+    The callback adds its numbers to the ``logs`` dict in ``on_log`` after the Trainer has stored that entry in
+    ``log_history`` (halo/callbacks/efficiency.py ``on_log``), so ``trainer_state.json`` never holds them; they exist
+    on the console and in the reporters. ``console_log`` is the captured torchrun output: the last line that carries
+    ``avg_tokens_per_second`` is read. That key is per GPU (cluster tokens over world size); the cluster rate is
+    ``avg_cluster_tokens_per_second``. The callback skips the first two completed steps as warm-up, so a shorter run
+    logs nothing. ``history`` is still honoured for a Halo that does write them there.
     """
-    logged = [entry for entry in history or [] if isinstance(entry, dict) and "avg_tokens_per_second" in entry]
-    if not logged:
+    entries = [entry for entry in history or [] if isinstance(entry, dict) and "avg_tokens_per_second" in entry]
+    if entries:
+        last = {name: entries[-1].get(key) for name, key in _CONSOLE_METRICS.items() if key in entries[-1]}
+        where = "trainer_state.json log_history"
+        count = len(entries)
+    else:
+        last, count = {}, 0
+        for line in (console_log or "").splitlines():
+            found = {}
+            for name, key in _CONSOLE_METRICS.items():
+                match = re.search(rf"[\'\"]{key}[\'\"]\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", line)
+                if match:
+                    found[name] = float(match.group(1))
+            if "tokens_per_second_per_gpu" in found:
+                last, count = found, count + 1
+        where = "torchrun console log"
+    if not last:
         return {
-            "tokens_per_second": "unavailable",
+            "tokens_per_second_per_gpu": "unavailable",
+            "tokens_per_second_cluster": "unavailable",
             "step_time_seconds": "unavailable",
-            "reason": "trainer_state.json holds no EfficiencyCallback entry: the run was shorter than its two warm-up "
-            "steps, or enable_efficiency_metrics is off",
+            "reason": "no EfficiencyCallback numbers were readable offline: Halo logs them to the console after the "
+            "Trainer has stored its log entry, so trainer_state.json lacks them, and none appeared in the captured "
+            "torchrun output (a run shorter than the two warm-up steps, enable_efficiency_metrics off, or another "
+            "log format); read them from the job's console",
         }
-    last = logged[-1]
-    summary = {
-        "tokens_per_second": last.get("avg_tokens_per_second"),
-        "step_time_seconds": last.get("avg_step_time_seconds"),
-        "logged_steps": len(logged),
-        "source": "Halo EfficiencyCallback: cluster tokens/s over the padding-excluded tokens it counts",
+    return {
+        **last,
+        "logged_steps": count,
+        "source": f"Halo EfficiencyCallback, read from the {where}: tokens_per_second_per_gpu is per GPU, "
+        "tokens_per_second_cluster is all ranks, both over padding-excluded tokens",
     }
-    if "training_peak_allocated_gb" in last:
-        summary["training_peak_allocated_gb"] = last["training_peak_allocated_gb"]
-    return summary
 
 
 def sequence_width_check(report: dict, max_length: int, per_device_batch_size: int = 1) -> dict:
@@ -517,8 +685,10 @@ def sequence_width_check(report: dict, max_length: int, per_device_batch_size: i
     Halo fills every packed row to ``seq_length`` and the packing collator flattens one rank's micro-batch into a
     single ``[1, batch * seq_length]`` row (halo/data/collators/packing.py), while the training loop logs attended,
     padding-excluded tokens only. No processed batch's width is therefore readable after a run, so this checks the
-    inputs instead: the measured rows fit the ceiling, and it records the width the config implies. Whether that width
-    was really processed stays unverified until the GPU run's memory number is read.
+    inputs instead: the measured rows fit the ceiling, and it records the width the config implies, labelled as a
+    bound (``processed_width_per_rank_bound``), not an observation. Whether that width was really processed stays
+    unverified until the GPU run's memory number is read. It runs before the GPUs are started: every row in the
+    prepared data goes to Halo, so a prepared ceiling above ``max_length`` would fail only after the trial.
     """
     measured = (report.get("report") or {}).get("overall") or {}
     dropped = report.get("dropped") or {}
@@ -527,12 +697,14 @@ def sequence_width_check(report: dict, max_length: int, per_device_batch_size: i
     if dropped_rows == 0 and isinstance(longest, int) and longest > max_length:
         raise ValueError(
             f"the prepared rows reach {longest} tokens but max_length is {max_length}: Halo would pack a wider row "
-            f"than the run declares; rerun `--stage size --max-length {max_length}`."
+            f"than the run declares, and the trial would end with no measurement; rerun "
+            f"`--stage size --max-length {max_length}` first."
         )
     return {
         "declared_max_length": max_length,
         "packed_row_width": max_length,
-        "processed_width_per_rank": per_device_batch_size * max_length,
+        "processed_width_per_rank_bound": per_device_batch_size * max_length,
+        "processed_width_kind": "bound implied by the config (batch x packed row width); not an observed shape",
         "longest_measured_tokens": longest if longest is not None else "unavailable",
         "rows_dropped_over_ceiling": dropped_rows,
         "observed": "unavailable",
@@ -610,6 +782,8 @@ def memory_test(max_length: int, steps: int = 4) -> dict:
     config_path = attempt / "config.yaml"
     run_dir = attempt / "run"
     config = memtest_config(_config_path(), prepared, max_length, steps, run_dir)
+    # Before any GPU time: a prepared ceiling above the trial width would otherwise fail only after the run.
+    sequence_width = sequence_width_check(info["report"], max_length, config.get("per_device_train_batch_size", 1))
     started = time.monotonic()
     config_path = _write_config(config_path, config)
 
@@ -619,7 +793,7 @@ def memory_test(max_length: int, steps: int = 4) -> dict:
     train_started = time.monotonic()
     sampler.start()
     try:
-        _run_torchrun(config_path)
+        _run_torchrun(config_path, attempt / "torchrun.log")
     finally:
         stop.set()
         sampler.join(timeout=10)
@@ -642,6 +816,7 @@ def memory_test(max_length: int, steps: int = 4) -> dict:
         "output_dir": str(run_dir),
         "preparation_id": info["preparation_id"],
         "split_sha256": info["split_sha256"],
+        "hf_dataset_sha256": info["hf_dataset_sha256"],
         "train_wall_seconds": train_seconds,
         "train_wall_seconds_covers": "torchrun from dataset preparation through the checkpoint write; the reload is "
         "timed separately",
@@ -652,8 +827,11 @@ def memory_test(max_length: int, steps: int = 4) -> dict:
             "reason": "Modal's billed time for the call is not visible from inside the container",
         },
         "peak_mem_mib_per_rank": peak_memory_per_rank(samples),
-        "efficiency": efficiency_summary(read_trainer_state(checkpoint).get("log_history")),
-        "sequence_width": sequence_width_check(info["report"], max_length, config.get("per_device_train_batch_size", 1)),
+        "efficiency": efficiency_summary(
+            read_trainer_state(checkpoint).get("log_history"),
+            (attempt / "torchrun.log").read_text(encoding="utf-8", errors="replace"),
+        ),
+        "sequence_width": sequence_width,
         "checkpoint_files": sorted(str(path) for path in checkpoint.iterdir()),
         "returncode": 0,
     }
@@ -680,10 +858,23 @@ def train(max_length: int, run_name: str, resume: str = "") -> dict:
     info = prepared_dataset_info(max_length, exact=True)
     prepared = info["hf_dataset"]
     run_dir = Path("/checkpoints") / run_name
+    attempt_id = new_attempt_id()
+    # Claim the run name first (see acquire_run_lock), after pulling in what other containers committed.
+    checkpoints.reload()
+    lock = acquire_run_lock(ATTEMPTS_DIR / run_name, attempt_id)
+    checkpoints.commit()
+    try:
+        return _train_locked(max_length, run_name, resume, info, prepared, run_dir, attempt_id)
+    finally:
+        release_run_lock(lock)
+        checkpoints.commit()
+
+
+def _train_locked(max_length, run_name, resume, info, prepared, run_dir, attempt_id) -> dict:
     # Halo's output_dir is written by Halo alone: it starts absent or empty, and every file of ours lives in the
     # attempt directory beside it.
+    resume = resolve_resume(run_dir, resume)
     require_empty_output_dir(run_dir, resume)
-    attempt_id = new_attempt_id()
     attempt = attempt_dir(ATTEMPTS_DIR / run_name, attempt_id)
     config = train_config(_config_path(), prepared, max_length, run_name, run_dir, resume)
     config_path = _write_config(attempt / "config.yaml", config)
@@ -698,6 +889,7 @@ def train(max_length: int, run_name: str, resume: str = "") -> dict:
         "source_revision": info["source_revision"],
         "preparation_id": info["preparation_id"],
         "split_sha256": info["split_sha256"],
+        "hf_dataset_sha256": info["hf_dataset_sha256"],
         "model_revision": MODEL_REVISION,
         "max_length": max_length,
         "run_name": run_name,
@@ -715,8 +907,11 @@ def train(max_length: int, run_name: str, resume: str = "") -> dict:
     }
     try:
         _run_torchrun(config_path)
+        best = select_best_checkpoint(run_dir)
+        run_info["best_checkpoint"] = best
+        if best["best_step"] is None:
+            raise RuntimeError(f"training ended but no checkpoint can be selected: {best['reason']}")
         run_info["completed"] = True
-        run_info["best_checkpoint"] = select_best_checkpoint(run_dir)
     finally:
         step = last_global_step(run_dir)
         run_info["completed_global_step"] = step if step is not None else "unavailable"

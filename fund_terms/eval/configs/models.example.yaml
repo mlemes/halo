@@ -6,6 +6,8 @@ models:
     base_url: https://<modal-workspace>--fteval-serve-nemotron-base-serve.modal.run/v1
     api_key_env: FTEVAL_API_KEY        # the same key the Modal endpoint was deployed with
     served_model: nemotron-base
+    # chat_template_kwargs: null       # optional: omit the field for an endpoint that rejects it; a mapping replaces
+    #                                   # the default {enable_thinking: false}. The mode used is stored per prediction.
     hf_repo: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
     revision: a9904d24bcc1d289a1950fa9d2b978c47cf903b9
     adapter_repo: null

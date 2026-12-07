@@ -9,9 +9,11 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import shutil
 import sys
 from collections import Counter
-from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 
 import _paths  # noqa: F401
@@ -31,7 +33,10 @@ DROP_REASONS = (
     "ambiguous_case",
     "prompt_mismatch",
     "overlength",
+    "overlength_completion",
 )
+# The arm configs read the rows' tool schema from this column (``tools_field: tools``); the measurer renders with it.
+TOOLS_FIELD = "tools"
 FAKE_FRACTIONS = (0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0)
 
 
@@ -144,59 +149,59 @@ def _case_reason(rollout: dict, cases_by_id: dict, case_counts: Counter) -> tupl
     return None, case
 
 
-def _arguments_as_mappings(messages: list[dict]) -> list[dict]:
-    """``messages`` with every tool call's JSON-string ``arguments`` parsed into a mapping (a copy; the row keeps
-    the served spelling). Arguments that are not a JSON object are left as given."""
-    out = []
-    for message in messages:
-        calls = message.get("tool_calls")
-        if not calls:
-            out.append(message)
-            continue
-        parsed = []
-        for call in calls:
-            function = dict(call.get("function") or {})
-            arguments = function.get("arguments")
-            if isinstance(arguments, str):
-                try:
-                    value = json.loads(arguments)
-                except json.JSONDecodeError:
-                    value = None
-                if isinstance(value, dict):
-                    function["arguments"] = value
-            parsed.append({**call, "function": function})
-        out.append({**message, "tool_calls": parsed})
-    return out
+def file_sha256(path) -> str:
+    """The digest of a file's bytes, the identity a pinned case file is checked against."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
-def _token_counter_from_path(path: str):
-    """A chat-template token counter; ``transformers`` is imported only for a measured run.
+def halo_measurer(path: str):
+    """A measurer that counts what Halo trains on: ``measure(prompt, finals, tools) -> (prompt_tokens,
+    [completion_tokens])``.
 
-    The prompt is rendered with ``add_generation_prompt=True`` and the tool schema; a completion is
-    approximated by rendering its single assistant message without tools, as halo does when it
-    tokenizes only the answer.
+    It runs the offline-GRPO row path itself: ``render_chat_template`` with the row's tools (no generation prompt,
+    as ``scripts/training/grpo/offline.py`` renders), each completion cut off as ``render(prompt + completion)``
+    minus ``render(prompt)``, then ``tokenize_prompt_completions`` with no caps (so a length is the full one) and the
+    model's end-of-turn ids (a completion with no terminator gets its EOS, which Halo trains on). ``transformers``
+    and ``halo`` are imported only for a measured run.
     """
-    from transformers import AutoTokenizer
+    from transformers import AutoConfig, AutoTokenizer, GenerationConfig
+
+    from halo.data.chat_render import render_chat_template
+    from halo.data.conversation import chat_template_kwargs
+    from halo.data.pipeline.prompt_completion import render_prompt_completions, tokenize_prompt_completions
+    from halo.data.turn_markers import resolve_eos_token_ids
 
     tokenizer = AutoTokenizer.from_pretrained(path)
+    try:
+        generation_config = GenerationConfig.from_pretrained(path)
+    except OSError:
+        generation_config = None
+    eos = resolve_eos_token_ids(tokenizer, AutoConfig.from_pretrained(path), generation_config)
 
-    def count(messages: list[dict], tools: list[dict]) -> int:
-        # enable_thinking=False is what collect_rollouts.py served with (THINKING_KWARGS); count that render.
-        # Rollouts keep tool-call arguments as the JSON string the server returned. The Nemotron template calls
-        # ``.items()`` on them, so parse them into mappings first, as halo's render_chat_template does at training.
-        ids = tokenizer.apply_chat_template(
-            _arguments_as_mappings(messages),
-            tools=tools,
-            tokenize=True,
-            add_generation_prompt=bool(tools),
-            enable_thinking=False,
+    def measure(prompt: list[dict], finals: list[str], tools: list[dict]) -> tuple[int, list[int]]:
+        kwargs = chat_template_kwargs({TOOLS_FIELD: tools}, False, TOOLS_FIELD, None)
+        prompt_text, completion_texts = render_prompt_completions(
+            partial(render_chat_template, tokenizer, **kwargs),
+            prompt,
+            [("completions", [{"role": "assistant", "content": final}]) for final in finals],
         )
-        # transformers 5 returns a BatchEncoding (a mapping) where 4.x returned the id list.
-        if isinstance(ids, Mapping):
-            ids = ids["input_ids"]
-        return len(ids)
+        prompt_ids, completion_ids = tokenize_prompt_completions(
+            prompt_text,
+            completion_texts,
+            tokenizer,
+            max_prompt_length=None,
+            max_completion_length=None,
+            truncation_mode="keep_end",
+            joint_boundary=False,
+            eos_token_ids=eos,
+        )
+        return len(prompt_ids), [len(ids) for ids in completion_ids]
 
-    return count
+    return measure
 
 
 def merge(
@@ -205,11 +210,16 @@ def merge(
     wc_rows,
     *,
     group_size: int = 4,
-    token_counter=None,
+    measurer=None,
     max_prompt_tokens: int | None = None,
+    max_completion_tokens: int | None = None,
 ) -> tuple[list[dict], list[dict], dict]:
     """Match each rollout with its White Circle row by full transcript and price it for both arms; a
-    group either joins both arms or neither."""
+    group either joins both arms or neither.
+
+    With a ``measurer`` (see :func:`halo_measurer`) every kept history is measured as Halo trains it; a group over
+    ``max_prompt_tokens`` (Halo would cut the start of the prompt) or with any completion over
+    ``max_completion_tokens`` (Halo would cut the scored JSON tail) is dropped from both arms."""
     rollouts, cases, wc_rows = _rows(rollouts), _rows(cases), _rows(wc_rows)
     cases_by_id = {case.get("id"): case for case in cases}
     case_counts = Counter(case.get("id") for case in cases)
@@ -219,7 +229,7 @@ def merge(
         wc_by_case.setdefault(row.get("case_id"), []).append(row)
     rollout_hashes = [transcript_hash(row.get("prompt"), row.get("completions") or []) for row in rollouts]
     hash_counts = Counter(rollout_hashes)
-    measure = token_counter is not None and max_prompt_tokens is not None
+    measure = measurer is not None
 
     dropped = {reason: 0 for reason in DROP_REASONS}
     arm_a, arm_b = [], []
@@ -227,7 +237,7 @@ def merge(
     equal = {"arm_a": 0, "arm_b": 0}
     totals = {"arm_a": 0.0, "arm_b": 0.0}
     prompt_lengths: list[int] = []
-    max_completion_tokens = 0
+    max_completion_seen = 0
     for rollout, transcript in zip(rollouts, rollout_hashes, strict=True):
         case_id = rollout.get("case_id")
         finals = [_text(completion) for completion in rollout.get("completions") or []]
@@ -247,11 +257,13 @@ def merge(
                 reason = "incomplete_wc" if wc_by_case.get(case_id) else "missing_wc"
             elif not _valid_rewards(wc_row.get("rewards"), group_size):
                 reason = "bad_reward"
-        prompt_tokens = 0
+        prompt_tokens, completion_lengths = 0, []
         if reason is None and measure:
-            prompt_tokens = token_counter(rollout["prompt"], [TOOL_SCHEMA])
-            if prompt_tokens > max_prompt_tokens:
+            prompt_tokens, completion_lengths = measurer(rollout["prompt"], finals, [TOOL_SCHEMA])
+            if max_prompt_tokens is not None and prompt_tokens > max_prompt_tokens:
                 reason = "overlength"
+            elif max_completion_tokens is not None and max(completion_lengths, default=0) > max_completion_tokens:
+                reason = "overlength_completion"
         if reason:
             dropped[reason] += 1
             continue
@@ -270,18 +282,16 @@ def merge(
                 equal[arm] += 1
         if measure:
             prompt_lengths.append(prompt_tokens)
-            completion_lengths = [
-                token_counter([{"role": "assistant", "content": final}], []) for final in finals
-            ]
-            max_completion_tokens = max(max_completion_tokens, max(completion_lengths, default=0))
+            max_completion_seen = max(max_completion_seen, max(completion_lengths, default=0))
     kept = len(arm_a)
     if measure:
         lengths = {
             "counted": kept,
             "max_prompt_tokens_seen": max(prompt_lengths) if prompt_lengths else 0,
             "mean_prompt_tokens": (sum(prompt_lengths) / len(prompt_lengths)) if prompt_lengths else 0.0,
-            "max_completion_tokens_seen": max_completion_tokens,
+            "max_completion_tokens_seen": max_completion_seen,
             "cap": max_prompt_tokens,
+            "completion_cap": max_completion_tokens,
         }
     else:
         lengths = None
@@ -321,8 +331,14 @@ def main(argv: list[str] | None = None) -> int:
     combine.add_argument("--wc-scored", required=True, help="rows scored by score-offline-grpo")
     combine.add_argument("--out-dir", required=True)
     combine.add_argument("--group-size", type=int, default=4)
-    combine.add_argument("--tokenizer", help="HF tokenizer directory used to measure rendered prompt length")
+    combine.add_argument("--tokenizer", help="HF model directory whose tokenizer and config measure Halo's rendered lengths")
     combine.add_argument("--max-prompt-tokens", type=int, help="drop groups whose prompt exceeds this cap")
+    combine.add_argument("--max-completion-tokens", type=int, help="drop groups with a completion over this cap")
+    combine.add_argument(
+        "--cases-sha256",
+        required=True,
+        help="sha256 of the pinned train case file; --cases must match it, and so must the rollouts' manifest",
+    )
 
     fake = commands.add_parser("fake-wc", help="offline stand-in for the White Circle scores")
     fake.add_argument("--in", dest="input", required=True)
@@ -340,33 +356,68 @@ def main(argv: list[str] | None = None) -> int:
         _write_jsonl(args.out, rows)
         print(json.dumps({"rows": len(rows)}))
         return 0
-    if args.max_prompt_tokens is not None and not args.tokenizer:
-        print("build_groups.py merge: --max-prompt-tokens requires --tokenizer", file=sys.stderr)
+    capped = args.max_prompt_tokens is not None or args.max_completion_tokens is not None
+    if capped and not args.tokenizer:
+        print("build_groups.py merge: --max-prompt-tokens and --max-completion-tokens require --tokenizer", file=sys.stderr)
         return 2
-    token_counter = (
-        _token_counter_from_path(args.tokenizer)
-        if args.tokenizer and args.max_prompt_tokens is not None
-        else None
-    )
+    actual = file_sha256(args.cases)
+    if actual != args.cases_sha256:
+        print(f"build_groups.py merge: --cases hashes to {actual}, not the pinned {args.cases_sha256}", file=sys.stderr)
+        return 2
+    manifest_path = Path(f"{args.rollouts}.manifest.json")
+    if manifest_path.exists():
+        recorded = json.loads(manifest_path.read_text(encoding="utf-8")).get("cases_sha256")
+        if recorded != actual:
+            print(
+                f"build_groups.py merge: the rollouts were collected from cases {recorded}, not {actual}",
+                file=sys.stderr,
+            )
+            return 2
+    measurer = halo_measurer(args.tokenizer) if args.tokenizer else None
     arm_a, arm_b, report = merge(
         args.rollouts,
         args.cases,
         args.wc_scored,
         group_size=args.group_size,
-        token_counter=token_counter,
+        measurer=measurer,
         max_prompt_tokens=args.max_prompt_tokens,
+        max_completion_tokens=args.max_completion_tokens,
     )
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    report["cases_sha256"] = actual
+    return publish_arms(Path(args.out_dir), arm_a, arm_b, report, group_size=args.group_size)
+
+
+def publish_arms(out_dir: Path, arm_a: list[dict], arm_b: list[dict], report: dict, *, group_size: int) -> int:
+    """Write both arm files and the report into a staging directory, then swap it in for ``out_dir`` in one rename, so
+    a failed or interrupted merge leaves the previous (matching) pair or nothing, never a new report beside old arms.
+    With no kept group, ``out_dir`` is left as it was and the report goes to ``report.failed.json`` beside it."""
     if report["kept"] == 0:
+        failed = out_dir.parent / f"{out_dir.name}.report.failed.json"
+        failed.parent.mkdir(parents=True, exist_ok=True)
+        failed.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(
-            f"build_groups.py merge: no groups kept (group_size={args.group_size}); wrote no arm files",
+            f"build_groups.py merge: no groups kept (group_size={group_size}); wrote no arm files, report in {failed}",
             file=sys.stderr,
         )
         return 1
-    _write_jsonl(out_dir / "arm_a.jsonl", arm_a)
-    _write_jsonl(out_dir / "arm_b.jsonl", arm_b)
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = out_dir.parent / f".{out_dir.name}.staging-{os.getpid()}"
+    shutil.rmtree(staging, ignore_errors=True)
+    previous = out_dir.parent / f".{out_dir.name}.previous-{os.getpid()}"
+    try:
+        staging.mkdir()
+        _write_jsonl(staging / "arm_a.jsonl", arm_a)
+        _write_jsonl(staging / "arm_b.jsonl", arm_b)
+        (staging / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if out_dir.exists():
+            out_dir.rename(previous)
+        staging.rename(out_dir)
+    except BaseException:
+        if previous.exists() and not out_dir.exists():
+            previous.rename(out_dir)
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    shutil.rmtree(previous, ignore_errors=True)
     print(json.dumps(report))
     return 0
 

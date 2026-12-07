@@ -99,7 +99,7 @@ class FinalsClient:
 
 
 def run_kwargs(server, **overrides):
-    kwargs = dict(base_url=server.base_url, model="mock-model", n_cases=3, seed=0, group_size=2)
+    kwargs = dict(base_url=server.base_url, model="mock-model", revision="r1", n_cases=3, seed=0, group_size=2)
     kwargs.update(overrides)
     return kwargs
 
@@ -178,7 +178,7 @@ def small_cases(tmp_path, extra=()):
 def test_run_writes_one_line_per_case(tmp_path, mock_server):
     cp, out = small_cases(tmp_path), tmp_path / "out" / "r.jsonl"
     out.parent.mkdir()
-    res = cr.run(cp, out, base_url=mock_server.base_url, model="m", n_cases=3, seed=0, group_size=2)
+    res = cr.run(cp, out, base_url=mock_server.base_url, model="m", revision="r1", n_cases=3, seed=0, group_size=2)
     assert res == {"selected": 3, "done_before": 0, "written": 3, "failed": 0}
     rows = read_jsonl(out)
     assert sorted(r["case_id"] for r in rows) == ["clean-0", "conflict-0", "missing-0"]
@@ -188,7 +188,7 @@ def test_run_writes_one_line_per_case(tmp_path, mock_server):
 
 def test_run_is_resumable_no_duplicates(tmp_path, mock_server):
     cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
-    kw = dict(base_url=mock_server.base_url, model="m", n_cases=3, seed=0, group_size=2)
+    kw = dict(base_url=mock_server.base_url, model="m", revision="r1", n_cases=3, seed=0, group_size=2)
     cr.run(cp, out, **kw)
     before = out.read_text()
     n_req = len(mock_server.requests)
@@ -200,7 +200,7 @@ def test_run_is_resumable_no_duplicates(tmp_path, mock_server):
 
 def test_run_resumes_partial_file(tmp_path, mock_server):
     cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
-    kw = dict(base_url=mock_server.base_url, model="m", seed=0, group_size=2)
+    kw = dict(base_url=mock_server.base_url, model="m", revision="r1", seed=0, group_size=2)
     cr.run(cp, out, n_cases=3, **kw)
     lines = out.read_text().splitlines()
     out.write_text(lines[0] + "\n")
@@ -214,7 +214,7 @@ def test_run_failure_isolation(tmp_path, mock_server):
     write_jsonl(cp, [make_case("clean-0", "clean"), make_case("conflict-0", "conflict", extra_doc="FAIL_ME"),
                      make_case("missing-0", "missing_evidence", extra_doc="NO_TOOL")])
     out = tmp_path / "r.jsonl"
-    res = cr.run(cp, out, base_url=mock_server.base_url, model="m", n_cases=3, seed=0, group_size=2)
+    res = cr.run(cp, out, base_url=mock_server.base_url, model="m", revision="r1", n_cases=3, seed=0, group_size=2)
     assert res == {"selected": 3, "done_before": 0, "written": 1, "failed": 2}
     assert [r["case_id"] for r in read_jsonl(out)] == ["clean-0"]
     errs = read_jsonl(str(out) + ".errors.jsonl")
@@ -224,7 +224,7 @@ def test_run_failure_isolation(tmp_path, mock_server):
 
 def test_run_sends_bearer_header(tmp_path, mock_server):
     cp = small_cases(tmp_path)
-    cr.run(cp, tmp_path / "r.jsonl", base_url=mock_server.base_url, model="m", n_cases=1, seed=0, group_size=1, api_key="sekret")
+    cr.run(cp, tmp_path / "r.jsonl", base_url=mock_server.base_url, model="m", revision="r1", n_cases=1, seed=0, group_size=1, api_key="sekret")
     assert mock_server.requests
     assert all(r["headers"].get("Authorization") == "Bearer sekret" for r in mock_server.requests)
 
@@ -232,7 +232,7 @@ def test_run_sends_bearer_header(tmp_path, mock_server):
 def test_run_accepts_injected_client(tmp_path, mock_server):
     cp = small_cases(tmp_path)
     with client_for(mock_server) as cl:
-        res = cr.run(cp, tmp_path / "r.jsonl", base_url=mock_server.base_url, model="m", n_cases=1, seed=0, group_size=1, client=cl)
+        res = cr.run(cp, tmp_path / "r.jsonl", base_url=mock_server.base_url, model="m", revision="r1", n_cases=1, seed=0, group_size=1, client=cl)
     assert res["written"] == 1
 
 
@@ -240,7 +240,7 @@ def test_cli(tmp_path, mock_server):
     cp, out = small_cases(tmp_path), tmp_path / "cli.jsonl"
     env = dict(os.environ, MOCK_KEY="k123")
     r = subprocess.run([sys.executable, "collect_rollouts.py", "--cases", str(cp), "--out", str(out),
-                        "--base-url", mock_server.base_url, "--model", "m", "--n-cases", "3", "--seed", "0",
+                        "--base-url", mock_server.base_url, "--model", "m", "--revision", "r1", "--n-cases", "3", "--seed", "0",
                         "--group-size", "2", "--temperature", "0.5", "--max-tokens", "100",
                         "--api-key-env", "MOCK_KEY"], cwd=RL_DIR, env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
@@ -369,7 +369,7 @@ def all_failing_cases(tmp_path):
 def test_cli_exits_nonzero_when_no_group_is_usable(tmp_path, mock_server):
     cp, out = all_failing_cases(tmp_path), tmp_path / "cli.jsonl"
     r = subprocess.run([sys.executable, "collect_rollouts.py", "--cases", str(cp), "--out", str(out),
-                        "--base-url", mock_server.base_url, "--model", "m", "--n-cases", "3", "--seed", "0",
+                        "--base-url", mock_server.base_url, "--model", "m", "--revision", "r1", "--n-cases", "3", "--seed", "0",
                         "--group-size", "1"], cwd=RL_DIR, capture_output=True, text=True, timeout=120)
     assert r.returncode == 1, r.stderr
     assert json.loads(r.stdout) == {"selected": 3, "done_before": 0, "written": 0, "failed": 3}
@@ -387,7 +387,7 @@ def test_main_returns_one_without_usable_groups(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cr.httpx, "Client", FakeClient)
     monkeypatch.setattr(cr, "run", lambda *a, **k: {"selected": 2, "done_before": 0, "written": 0, "failed": 2})
     code = cr.main(["--cases", str(tmp_path / "c.jsonl"), "--out", str(tmp_path / "o.jsonl"),
-                    "--base-url", "http://h/v1", "--model", "m", "--n-cases", "2", "--seed", "0"])
+                    "--base-url", "http://h/v1", "--model", "m", "--revision", "r1", "--n-cases", "2", "--seed", "0"])
     captured = capsys.readouterr()
     assert code == 1
     assert json.loads(captured.out)["written"] == 0
@@ -397,10 +397,59 @@ def test_main_returns_one_without_usable_groups(tmp_path, monkeypatch, capsys):
 def test_cli_exits_two_on_manifest_mismatch(tmp_path, mock_server):
     cp, out = small_cases(tmp_path), tmp_path / "cli.jsonl"
     argv = [sys.executable, "collect_rollouts.py", "--cases", str(cp), "--out", str(out),
-            "--base-url", mock_server.base_url, "--model", "m", "--n-cases", "3", "--seed", "0",
+            "--base-url", mock_server.base_url, "--model", "m", "--revision", "r1", "--n-cases", "3", "--seed", "0",
             "--group-size", "2"]
     first = subprocess.run(argv, cwd=RL_DIR, capture_output=True, text=True, timeout=120)
     assert first.returncode == 0, first.stderr
     second = subprocess.run(argv[:-1] + ["1"], cwd=RL_DIR, capture_output=True, text=True, timeout=120)
     assert second.returncode == 2
     assert "group_size" in second.stderr and second.stdout == ""
+
+
+# ------------------------------------------------------- review round 2 (M4, M5)
+
+
+def test_revision_is_required(tmp_path, mock_server):
+    cp = small_cases(tmp_path)
+    with pytest.raises(ValueError, match="revision is required"):
+        cr.run(cp, tmp_path / "r.jsonl", **run_kwargs(mock_server, revision=""))
+    proc = subprocess.run(
+        [sys.executable, "collect_rollouts.py", "--cases", str(cp), "--out", str(tmp_path / "o.jsonl"),
+         "--base-url", mock_server.base_url, "--model", "m", "--n-cases", "1", "--seed", "0"],
+        cwd=RL_DIR, capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 2 and "--revision" in proc.stderr
+
+
+def test_manifest_binds_revision_to_the_mounted_export(tmp_path, mock_server):
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "config.json").write_text('{"a": 1}', encoding="utf-8")
+    (export / "model-1.safetensors").write_bytes(b"x" * 10)
+    cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
+    cr.run(cp, out, **run_kwargs(mock_server, revision="ckpt-1", n_cases=1, model_dir=str(export)))
+    manifest = json.loads(Path(f"{out}.manifest.json").read_text(encoding="utf-8"))
+    assert manifest["revision"] == "ckpt-1" and manifest["export_digest"] == cr.export_digest(export)
+    (export / "model-1.safetensors").write_bytes(b"x" * 11)  # another file mounted under the same revision string
+    with pytest.raises(cr.ManifestMismatch, match="export_digest"):
+        cr.run(cp, out, **run_kwargs(mock_server, revision="ckpt-1", n_cases=1, model_dir=str(export)))
+
+
+def test_manifest_hashes_the_lookup_packet_including_its_date(tmp_path, mock_server):
+    cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
+    cr.run(cp, out, **run_kwargs(mock_server, n_cases=1))
+    rows = [json.loads(line) for line in cp.read_text(encoding="utf-8").splitlines()]
+    for row in rows:
+        row["review_date"] = "2031-01-01"  # the tool answers with this date; the prompt text is unchanged
+    write_jsonl(cp, rows)
+    with pytest.raises(cr.ManifestMismatch, match="cases_sha256|packet_sha256"):
+        cr.run(cp, out, **run_kwargs(mock_server, n_cases=1))
+
+
+def test_pinned_case_file_digest_is_enforced_and_recorded(tmp_path, mock_server):
+    cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
+    with pytest.raises(ValueError, match="not the pinned"):
+        cr.run(cp, out, **run_kwargs(mock_server, n_cases=1, cases_sha256="0" * 64))
+    cr.run(cp, out, **run_kwargs(mock_server, n_cases=1, cases_sha256=cr.file_sha256(cp)))
+    manifest = json.loads(Path(f"{out}.manifest.json").read_text(encoding="utf-8"))
+    assert manifest["cases_sha256"] == cr.file_sha256(cp)

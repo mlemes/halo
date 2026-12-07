@@ -8,16 +8,18 @@ from conftest import CONFLICT_SPAN, make_case
 PROMPT = ("[CONTEXTO REGULATÓRIO]\n[r-1] rule one\n\n[r-2] rule two\n\n[DOCUMENTO]\n"
           f"[c-1] Clause: {CONFLICT_SPAN} applies.\ntext\nData de revisão: 2024-05-01")
 SPAN2 = "epsilon zeta eta theta"
+EVIDENCE = f"Clause: {CONFLICT_SPAN} applies."
+QUESTION = "Which custodian does the manager disclose?"
 
 
 def conflict(prov=("r-1",), span=CONFLICT_SPAN):
-    return {"type": "conflict", "clause_id": "c", "document_evidence_ids": [], "provision_ids": list(prov),
+    return {"type": "conflict", "clause_id": "c", "document_evidence_ids": [EVIDENCE], "provision_ids": list(prov),
             "explanation": "e", "edit": {"current_span": span, "replacement_span": "r"}, "question": None}
 
 
 def missing(prov=("r-2",)):
     return {"type": "insufficient_information", "clause_id": "c", "document_evidence_ids": [],
-            "provision_ids": list(prov), "explanation": "e", "edit": None, "question": "q?"}
+            "provision_ids": list(prov), "explanation": "e", "edit": None, "question": QUESTION}
 
 
 def raw(overall, findings):

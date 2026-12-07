@@ -4,7 +4,8 @@
 # random Nemotron-H (real Lightning tokenizer and chat template) and the shortest real cases. No paid compute, no
 # external API: White Circle scores are faked. Checks mechanics only; the tiny model learns nothing useful.
 #
-# Needs: HALO_VENV (Halo 1.3.0 deps: `uv sync --frozen --no-install-package causal-conv1d --no-dev`), VLLM_VENV
+# Needs: HALO_VENV (Halo 1.3.0 deps: `uv sync --frozen --no-install-package causal-conv1d --no-dev --extra modal`; the
+# modal extra is for `import modal_app`, which step 9 does), VLLM_VENV
 # (`uv pip install vllm==0.27.1`), DATASET (dir with train.jsonl and validation.jsonl), WORK (scratch dir).
 set -euo pipefail
 
@@ -13,9 +14,12 @@ HALO=$(cd "$(dirname "$0")/../../.." && pwd)
 PY="$HALO_VENV/bin/python"
 RL="$HALO/fund_terms/training/rl"
 SFT="$HALO/fund_terms/training/sft"
+CHECKS="$HALO/fund_terms/training/local_smoke/checks.py"
 mkdir -p "$WORK/src"
+rm -f "$WORK/asserted.json"   # every assertion below appends one JSON line here; the README's "asserted" table is this file
 
-# 1. Tiny model with the pinned tokenizer.
+# 1. Tiny model with the pinned tokenizer: Halo's TINY_NEMOTRON_H_NO_LATENT_FAMILY, Lightning's shape (no latent
+#    projections; build_tiny.py asserts that).
 "$PY" "$HALO/fund_terms/training/local_smoke/build_tiny.py" "$WORK/tiny"
 
 # 2. The 96 shortest train and 16 shortest validation cases, unmodified (US cases, 5.2k-6.3k tokens).
@@ -30,6 +34,16 @@ EOF
 # 3. Prepare (and check the overlength filter drops cases at a lower cap).
 (cd "$SFT" && "$PY" prepare_data.py --source "$WORK/src" --out "$WORK/prepared" --max-length 7168)
 (cd "$SFT" && "$PY" prepare_data.py --source "$WORK/src" --out "$WORK/prepared-filter" --max-length 6000 --no-save-to-disk)
+"$PY" - "$WORK" <<'EOF'
+import json, sys
+w = sys.argv[1]
+full = json.load(open(f"{w}/prepared/length_report.json")); cut = json.load(open(f"{w}/prepared-filter/length_report.json"))
+assert full["kept"] == {"train": 96, "validation": 16} and not any(full["dropped"].values()), full["kept"]
+dropped = {k: len(v) for k, v in cut["dropped"].items()}
+assert sum(dropped.values()) > 0 and sum(cut["kept"].values()) + sum(dropped.values()) == 112, (cut["kept"], dropped)
+open(f"{w}/asserted.json", "a").write(json.dumps({"check": "prepare", "kept_at_7168": full["kept"], "kept_at_6000": cut["kept"], "dropped_at_6000": dropped}) + "\n")
+print({"kept_at_7168": full["kept"], "kept_at_6000": cut["kept"], "dropped_at_6000": dropped})
+EOF
 
 # 4. SFT from the real config. Local deviations: tiny model, EP=1, SDPA (no flash-attn), packing off (packed Mamba
 #    rows need the causal_conv1d kernels, which need nvcc 13 to build), 24 steps, no W&B.
@@ -46,6 +60,10 @@ EOF
 (cd "$HALO" && "$HALO_VENV/bin/torchrun" --nproc_per_node=1 scripts/training/sft.py "$WORK/sft-local.yaml")
 CKPT=$(cd "$SFT" && "$PY" -c "import sys, modal_app as m; print(m.select_best_checkpoint(sys.argv[1])['best_checkpoint'])" "$WORK/sft-out")
 (cd "$SFT" && "$PY" -c "import sys, modal_app as m; exec(compile(m.RELOAD_CHECK, 'rc', 'exec'))" "$CKPT")
+# The merged export keeps every routed expert of the base (key, shape, finite) and some moved: expert LoRA folded in.
+"$PY" "$CHECKS" experts "$WORK/tiny" "$CKPT"
+# Halo's own SFT row path and completion-only collator, on a real row: the decoded supervised span.
+"$PY" "$CHECKS" sft-labels "$WORK/tiny" "$WORK/sft-local.yaml" "$WORK/prepared/train.jsonl"
 
 # 5. Serve V2 with the Modal app's vLLM flags. Local deviations: TP=1, 16k context (the tiny config says 1024;
 #    Nemotron-H attention has no position encoding), default mamba backend and sampler (flashinfer JIT needs ninja).
@@ -58,14 +76,18 @@ trap 'kill $VLLM_PID 2>/dev/null || true' EXIT
 until curl -sf localhost:8011/v1/models >/dev/null; do kill -0 $VLLM_PID; sleep 2; done
 
 # 6. Rollouts: one forced lookup turn, then 4 final answers per case.
+CASES_SHA=$(sha256sum "$WORK/prepared/train.jsonl" | cut -d' ' -f1)
 rm -f "$WORK/rollouts.jsonl"*
 (cd "$RL" && "$PY" collect_rollouts.py --cases "$WORK/prepared/train.jsonl" --out "$WORK/rollouts.jsonl" \
   --base-url http://localhost:8011/v1 --model v2-tiny --n-cases 8 --seed 0 --group-size 4 --max-tokens 512 \
-  --revision local-tiny)
+  --revision local-tiny --model-dir "$CKPT" --cases-sha256 "$CASES_SHA")
 kill $VLLM_PID; wait $VLLM_PID 2>/dev/null || true
 
 # 7. SMOKE ONLY: a random model scores 0 everywhere, and equal-reward groups train nothing, so the reference answer
-#    replaces completion 0 of each group before scoring. Never do this for a real run.
+#    replaces completion 0 of each group before scoring. Never do this for a real run. That injection and the fake
+#    White Circle fractions bypass reward discrimination, so the next check scores a gold answer, a near miss, a
+#    worsening edit and a wrong verdict through the real task_score entry point.
+"$PY" "$CHECKS" near-miss "$WORK/prepared/train.jsonl"
 "$PY" - "$WORK" <<'EOF'
 import json, sys
 w = sys.argv[1]
@@ -80,7 +102,25 @@ EOF
 (cd "$RL" && "$PY" build_groups.py prepare --rollouts "$WORK/rollouts-inject.jsonl" --out "$WORK/wc_in.jsonl")
 (cd "$RL" && "$PY" build_groups.py fake-wc --in "$WORK/wc_in.jsonl" --out "$WORK/wc_scored.jsonl" --seed 0)
 (cd "$RL" && "$PY" build_groups.py merge --rollouts "$WORK/rollouts-inject.jsonl" --cases "$WORK/prepared/train.jsonl" \
-  --wc-scored "$WORK/wc_scored.jsonl" --out-dir "$WORK/arms" --group-size 4 --tokenizer "$CKPT" --max-prompt-tokens 16384)
+  --wc-scored "$WORK/wc_scored.jsonl" --out-dir "$WORK/arms" --group-size 4 --tokenizer "$CKPT" \
+  --max-prompt-tokens 16384 --max-completion-tokens 1024 --cases-sha256 "$CASES_SHA")
+# The merge report: lengths are Halo's own renderer (build_groups.halo_measurer); the guard is modal_app's, at DP=1 here.
+"$PY" - "$WORK" "$RL" <<'EOF'
+import json, sys
+sys.path.insert(0, sys.argv[2])
+import arm_guard
+w = sys.argv[1]
+report = json.load(open(f"{w}/arms/report.json"))
+assert report["kept"] > 0 and report["lengths"]["counted"] == report["kept"] and report["lengths"]["completion_cap"] == 1024
+assert report["lengths"]["max_completion_tokens_seen"] <= 1024 and report["lengths"]["max_prompt_tokens_seen"] <= 16384
+for arm in "ab":
+    arm_guard.check_arm_can_learn(report, arm, test_size=None, dp=1)
+    assert report["unequal_reward_groups"][f"arm_{arm}"] > 0
+open(f"{w}/asserted.json", "a").write(json.dumps({"check": "merge-report", "kept": report["kept"], "dropped": report["dropped"], "lengths": report["lengths"], "unequal": report["unequal_reward_groups"], "equal": report["equal_reward_groups"]}) + "\n")
+print({k: report[k] for k in ("kept", "dropped", "unequal_reward_groups", "lengths")})
+EOF
+# Halo's offline-GRPO row path on a real lookup history: the prompt and completion id spans, decoded.
+"$PY" "$CHECKS" grpo-labels "$WORK/tiny" "$WORK/arms"
 
 # 9. Offline GRPO, both arms, from the real configs through the Modal app's own pilot_spec (no warmup, no held-out
 #    split, no evaluation), plus the same local deviations.
@@ -99,16 +139,24 @@ EOF
   (cd "$HALO" && "$HALO_VENV/bin/torchrun" --nproc_per_node=1 scripts/training/grpo/offline.py "$WORK/grpo-$arm.yaml")
 done
 
-# 10. Both arms moved away from V2, and away from each other.
-"$PY" - "$CKPT" "$WORK" <<'EOF'
-import glob, sys, torch
-from safetensors.torch import load_file
-def load(d):
-    out = {}
-    for f in glob.glob(f"{d}/*.safetensors"): out.update(load_file(f))
-    return out
-def changed(x, y): return sum(not torch.equal(x[k].float(), y[k].float()) for k in x if k in y)
-v2 = load(sys.argv[1]); a, b = (load(sorted(glob.glob(f"{sys.argv[2]}/grpo-{arm}/checkpoint-*"))[-1]) for arm in "ab")
-print({"v2_vs_a": changed(v2, a), "v2_vs_b": changed(v2, b), "a_vs_b": changed(a, b)})
-assert changed(v2, a) and changed(v2, b) and changed(a, b)
+# 10. Both arms moved away from V2 (key, shape and finiteness checked over every tensor, a missing key fails) and away
+#     from each other; the routed experts moved too.
+"$PY" - "$CKPT" "$WORK" "$RL" <<'EOF'
+import glob, json, sys
+sys.path.insert(0, sys.argv[3])
+import param_check
+v2, work = sys.argv[1], sys.argv[2]
+arms = {arm: sorted(glob.glob(f"{work}/grpo-{arm}/checkpoint-*"), key=lambda p: int(p.rsplit("-", 1)[-1]))[-1] for arm in "ab"}
+routed = lambda key: ".mixer.experts." in key
+out = {}
+for arm, path in arms.items():
+    everything = param_check.require_change(v2, path, label=f"arm {arm} vs V2")
+    experts = param_check.require_change(v2, path, select=routed, label=f"arm {arm} routed experts vs V2")
+    out[f"v2_vs_{arm}"] = {"changed": everything["changed"], "of": everything["checked"], "routed_experts_changed": experts["changed"]}
+between = param_check.require_change(arms["a"], arms["b"], label="arm a vs arm b")
+out["a_vs_b"] = {"changed": between["changed"], "of": between["checked"]}
+open(f"{work}/asserted.json", "a").write(json.dumps({"check": "grpo-arms-moved", **out}) + "\n")
+print(out)
 EOF
+echo "--- asserted by this run ($WORK/asserted.json) ---"
+cat "$WORK/asserted.json"

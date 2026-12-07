@@ -10,6 +10,8 @@ import pathlib
 import sys
 import types
 
+import pytest
+
 SFT_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(SFT_DIR) not in sys.path:
     sys.path.insert(0, str(SFT_DIR))
@@ -86,7 +88,7 @@ def write_prepared(
     max_length=32768,
     preparation_id="prep-1",
     marker_id=None,
-    revision=None,
+    revision="default",
     hf_dataset=True,
     limit=None,
     dropped=0,
@@ -95,6 +97,8 @@ def write_prepared(
     """A prepared split as ``prepare_data.py`` writes it: both JSONLs, ``hf_dataset/``, the length report."""
     prepared = pathlib.Path(root) / "sft_prepared"
     (prepared / "hf_dataset").mkdir(parents=True)
+    (prepared / "hf_dataset" / "train").mkdir()
+    (prepared / "hf_dataset" / "train" / "data-00000.arrow").write_bytes(b"arrow-train")
     (prepared / "train.jsonl").write_text('{"id": "a"}\n{"id": "b"}\n', encoding="utf-8")
     (prepared / "validation.jsonl").write_text('{"id": "c"}\n', encoding="utf-8")
     (prepared / "hf_dataset" / "preparation_id.txt").write_text(
@@ -108,11 +112,14 @@ def write_prepared(
         "tokenizer": "fake",
         "hf_dataset": hf_dataset,
         "preparation_id": preparation_id,
+        "hf_dataset_sha256": {"train/data-00000.arrow": hashlib.sha256(b"arrow-train").hexdigest()},
         "split_sha256": {
             "train": _sha256(prepared / "train.jsonl"),
             "validation": _sha256(prepared / "validation.jsonl"),
         },
     }
+    if revision == "default":
+        revision = load_modal_app().DATASET_REVISION
     if revision is not None:
         report["source_revision"] = revision
     if limit is not None:
@@ -230,7 +237,7 @@ def test_the_memtest_refuses_a_step_count_that_cannot_be_timed(tmp_path):
 # --- prepared-dataset verification (#11) -----------------------------------
 def test_the_prepared_split_is_recorded_with_its_preparation_id_and_hashes(tmp_path):
     modal_app = load_modal_app()
-    prepared, _, report = write_prepared(tmp_path, revision=modal_app.DATASET_REVISION)
+    prepared, _, report = write_prepared(tmp_path)
 
     info = modal_app.prepared_dataset_info(32768, prepared_dir=prepared)
 
@@ -239,6 +246,34 @@ def test_the_prepared_split_is_recorded_with_its_preparation_id_and_hashes(tmp_p
     assert info["split_sha256"] == report["split_sha256"]
     assert info["source_revision"] == modal_app.DATASET_REVISION
     assert info["prepared_max_length"] == 32768
+    assert info["hf_dataset_sha256"] == report["hf_dataset_sha256"]
+
+
+def test_a_missing_source_revision_is_refused(tmp_path):
+    modal_app = load_modal_app()
+    prepared, _, _ = write_prepared(tmp_path, revision=None)
+    with pytest.raises(ValueError, match="no source revision"):
+        modal_app.prepared_dataset_info(32768, prepared_dir=prepared)
+
+
+def test_changed_or_unhashed_arrow_files_are_refused(tmp_path):
+    """The JSONL hashes do not cover hf_dataset/, which is what Halo reads."""
+    modal_app = load_modal_app()
+    prepared, _, _ = write_prepared(tmp_path / "changed")
+    (prepared / "hf_dataset" / "train" / "data-00000.arrow").write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="Arrow files"):
+        modal_app.prepared_dataset_info(32768, prepared_dir=prepared)
+
+    extra, _, _ = write_prepared(tmp_path / "extra")
+    (extra / "hf_dataset" / "train" / "data-00001.arrow").write_bytes(b"more")
+    with pytest.raises(ValueError, match="Arrow files"):
+        modal_app.prepared_dataset_info(32768, prepared_dir=extra)
+
+    unhashed, report_file, report = write_prepared(tmp_path / "unhashed")
+    del report["hf_dataset_sha256"]
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="hf_dataset_sha256"):
+        modal_app.prepared_dataset_info(32768, prepared_dir=unhashed)
 
 
 def test_a_report_without_the_saved_tree_is_refused(tmp_path):
@@ -367,23 +402,29 @@ def test_peak_memory_is_per_rank_or_explicitly_unavailable():
     assert ragged["mib"] == [150] and "lower bound" in ragged["reason"]
 
 
-def test_tokens_per_second_comes_from_the_trainer_state_or_says_why():
+def test_tokens_per_second_is_read_from_the_console_or_says_why():
     modal_app = load_modal_app()
 
+    # Halo adds these after the Trainer stored its log entry, so the trainer state alone never has them.
     missing = modal_app.efficiency_summary([{"step": 1, "loss": 1.0}])
-    assert missing["tokens_per_second"] == "unavailable" and "warm-up" in missing["reason"]
+    assert missing["tokens_per_second_per_gpu"] == "unavailable" and "trainer_state.json lacks them" in missing["reason"]
 
-    logged = modal_app.efficiency_summary(
+    console = "\n".join(
         [
-            {"step": 1, "loss": 1.0},
-            {"step": 3, "avg_tokens_per_second": 4100.5, "avg_step_time_seconds": 7.5,
-             "training_peak_allocated_gb": 61.2},
+            "{'loss': 1.0, 'epoch': 0.1}",
+            "{'loss': 0.9, 'avg_step_time_seconds': 8.0, 'avg_tokens_per_second': 500.0, "
+            "'avg_cluster_tokens_per_second': 4000.0, 'training_peak_allocated_gb': 60.0}",
+            "{'loss': 0.8, 'avg_step_time_seconds': 7.5, 'avg_tokens_per_second': 512.5, "
+            "'avg_cluster_tokens_per_second': 4100.0, 'training_peak_allocated_gb': 61.2}",
         ]
     )
-    assert logged["tokens_per_second"] == 4100.5
-    assert logged["step_time_seconds"] == 7.5
-    assert logged["training_peak_allocated_gb"] == 61.2
-    assert logged["logged_steps"] == 1
+    logged = modal_app.efficiency_summary([], console)
+    # avg_tokens_per_second is per GPU; the cluster rate is the other key (8x apart on 8 GPUs).
+    assert logged["tokens_per_second_per_gpu"] == 512.5
+    assert logged["tokens_per_second_cluster"] == 4100.0
+    assert logged["step_time_seconds"] == 7.5 and logged["training_peak_allocated_gb"] == 61.2
+    assert logged["logged_steps"] == 2 and "console" in logged["source"]
+    assert modal_app.efficiency_summary([], "nothing here")["tokens_per_second_per_gpu"] == "unavailable"
 
 
 def test_the_sequence_width_is_recorded_and_a_row_over_the_ceiling_raises():
@@ -392,12 +433,13 @@ def test_the_sequence_width_is_recorded_and_a_row_over_the_ceiling_raises():
 
     width = modal_app.sequence_width_check(report, 32768)
     assert width["declared_max_length"] == 32768
-    assert width["processed_width_per_rank"] == 32768
+    assert width["processed_width_per_rank_bound"] == 32768 and "bound" in width["processed_width_kind"]
+    assert "processed_width_per_rank" not in width
     assert width["longest_measured_tokens"] == 32760
     assert width["rows_dropped_over_ceiling"] == 0
     # Halo records no processed batch width, so the report says so instead of leaving the field empty.
     assert width["observed"] == "unavailable" and width["reason"]
-    assert modal_app.sequence_width_check(report, 32768, per_device_batch_size=2)["processed_width_per_rank"] == 65536
+    assert modal_app.sequence_width_check(report, 32768, per_device_batch_size=2)["processed_width_per_rank_bound"] == 65536
 
     # Rows wider than the ceiling mean the data was filtered at another width, which the run cannot honour.
     try:
@@ -411,3 +453,61 @@ def test_the_sequence_width_is_recorded_and_a_row_over_the_ceiling_raises():
     modal_app.sequence_width_check(
         {"dropped": {"train": [{"tokens": 40000}]}, "report": {"overall": {"max": 40000}}}, 32768
     )
+
+
+def test_trial_rows_wider_than_the_width_are_refused_before_training():
+    """A 131072 preparation with a 32768 trial: the check must be callable (and fail) before torchrun starts."""
+    modal_app = load_modal_app()
+    report = {"max_length": 131072, "dropped": {"train": [], "validation": []},
+              "report": {"overall": {"max": 126691}}}
+    with pytest.raises(ValueError, match="rerun `--stage size --max-length 32768`"):
+        modal_app.sequence_width_check(report, 32768)
+    source = (SFT_DIR / "modal_app.py").read_text(encoding="utf-8")
+    memory_test = source[source.index("def memory_test"):source.index("def train(")]
+    assert memory_test.index("sequence_width_check(") < memory_test.index("_run_torchrun(")
+
+
+# --- selection, resume and locking ------------------------------------------
+def test_a_nan_eval_loss_never_wins_and_no_finite_loss_has_no_best(tmp_path):
+    modal_app = load_modal_app()
+    run_dir = write_run(tmp_path, [(1, float("nan")), (2, 0.9), (3, float("inf")), (4, 1.1)], [4])
+    best = modal_app.select_best_checkpoint(run_dir)
+    assert best["best_step"] == 2 and best["best_eval_loss"] == 0.9
+
+    all_nan = write_run(tmp_path / "nan", [(1, float("nan")), (2, float("nan"))], [2])
+    result = modal_app.select_best_checkpoint(all_nan)
+    assert result["best_step"] is None and "finite" in result["reason"]
+
+
+def test_progress_is_read_from_the_newest_checkpoint_that_has_a_state(tmp_path):
+    modal_app = load_modal_app()
+    run_dir = write_run(tmp_path, [(10, 0.8)], [10, 20])
+    (run_dir / "checkpoint-30").mkdir()  # a save the kill cut short: no trainer_state.json
+    (run_dir / "checkpoint-30" / "model.safetensors").write_bytes(b"")
+    assert modal_app.last_global_step(run_dir) == 20
+    assert modal_app.select_best_checkpoint(run_dir)["best_step"] == 10
+    (run_dir / "checkpoint-20" / "trainer_state.json").write_text("{ cut", encoding="utf-8")
+    assert modal_app.last_global_step(run_dir) == 10
+
+
+def test_resume_is_resolved_against_the_run_dir(tmp_path):
+    modal_app = load_modal_app()
+    run_dir = write_run(tmp_path, [], [25])
+    assert modal_app.resolve_resume(run_dir, "checkpoint-25") == str((run_dir / "checkpoint-25").resolve())
+    assert modal_app.resolve_resume(run_dir, str(run_dir / "checkpoint-25")) == str((run_dir / "checkpoint-25").resolve())
+    assert modal_app.resolve_resume(run_dir, "") == ""
+    for bad in ("checkpoint-26", "../elsewhere", "lora-v1", "checkpoint-x"):
+        with pytest.raises((ValueError, FileNotFoundError)):
+            modal_app.resolve_resume(run_dir, bad)
+    (run_dir / "checkpoint-30").mkdir()
+    with pytest.raises(FileNotFoundError, match="trainer_state"):
+        modal_app.resolve_resume(run_dir, "checkpoint-30")
+
+
+def test_a_second_attempt_on_one_run_name_is_refused_until_the_first_releases(tmp_path):
+    modal_app = load_modal_app()
+    lock = modal_app.acquire_run_lock(tmp_path / "run-a", "attempt-1")
+    with pytest.raises(ValueError, match="attempt-1"):
+        modal_app.acquire_run_lock(tmp_path / "run-a", "attempt-2")
+    modal_app.release_run_lock(lock)
+    assert modal_app.acquire_run_lock(tmp_path / "run-a", "attempt-2").read_text().strip() == "attempt-2"

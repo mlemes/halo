@@ -5,7 +5,7 @@ import hashlib
 import json
 
 
-def _final_text(completion) -> str:
+def final_text(completion) -> str:
     if isinstance(completion, str):
         return completion
     if isinstance(completion, dict):
@@ -18,5 +18,5 @@ def _final_text(completion) -> str:
 
 def transcript_hash(prompt, completions) -> str:
     """sha256 over the whole prompt (user turn, lookup call, tool reply) and the ordered final answers."""
-    body = {"prompt": prompt, "finals": [_final_text(c) for c in completions or []]}
+    body = {"prompt": prompt, "finals": [final_text(c) for c in completions or []]}
     return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()

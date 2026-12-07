@@ -70,7 +70,7 @@ python -m fteval serve  --models-file models.yaml --model base     # prints the 
 
 ## 4. Backends
 
-- `openai`: POST `{base_url}/chat/completions` with `model=served_model`, `messages=[messages[0]]`, `chat_template_kwargs={"enable_thinking": false}` (the mode SFT trains; `sampling.chat_template_kwargs` overrides it), the sampling parameters and `seed`. Store `choices[0].message.content` as `raw`, plus `usage` and latency. On a transport error or HTTP status >= 500, retry up to 3 times with backoff. After that, store `raw=null` and `error`.
+- `openai`: POST `{base_url}/chat/completions` with `model=served_model`, `messages=[messages[0]]`, `chat_template_kwargs={"enable_thinking": false}` (the mode SFT trains; `sampling.chat_template_kwargs` overrides it, and a `chat_template_kwargs` key in the model's `models.yaml` entry overrides both; `null` omits the field for endpoints that reject it), the sampling parameters and `seed`. Store `choices[0].message.content` as `raw`, plus `usage`, latency and `settings` (served model, `thinking_mode`, effective `chat_template_kwargs` and sampling). On resume a cached prediction whose `settings` differ from today's, or are missing, is generated again (notice on stderr); the report lists each model's `thinking_modes`. On a transport error or HTTP status >= 500, retry up to 3 times with backoff. After that, store `raw=null` and `error`.
 - `mock`: read `mock_predictions`, a JSONL with rows `{"case_id": str, "seed": int, "raw": str}`. A row with `"seed": null` applies to every seed. A missing case/seed gives `raw=null` and `error="missing"`. This is how tests run.
 
 ## 5. Parsing

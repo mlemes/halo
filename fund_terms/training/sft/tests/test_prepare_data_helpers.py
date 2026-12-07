@@ -170,7 +170,7 @@ def test_resolve_source_downloads_the_pinned_hf_folder(monkeypatch, tmp_path):
     [call] = calls
     assert call["repo_id"] == "gambitech/whitecircle-halo-finance-2026"
     assert call["repo_type"] == "dataset"
-    assert call["revision"] == "7124749721ec586f3cd35d0381e58abe4e3e64ac"
+    assert call["revision"] == "4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b"
     assert len(call["allow_patterns"]) == 3
     assert f"{prepare_data.HF_SUBDIR}/validation.jsonl" in call["allow_patterns"]
     assert not any(name.endswith("test.jsonl") for name in call["allow_patterns"])
@@ -480,3 +480,46 @@ def test_verify_only_skips_unlisted_sealed_files_and_requires_entries(tmp_path):
     import pytest
     with pytest.raises(ValueError, match="validation.jsonl"):
         pd.verify_sha256sums(tmp_path, only=("train.jsonl", "validation.jsonl"))
+
+
+def test_prepare_hashes_the_arrow_files_halo_reads(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    write_split(source, "train", [case("a", 3)])
+    write_split(source, "validation", [case("c", 4)])
+    install_fake_datasets(monkeypatch)
+    real_save = prepare_data._save_dataset_dict
+
+    def save_with_files(out_dir):
+        real_save(out_dir)
+        (out_dir / prepare_data.SAVED_DATASET_DIR / "train").mkdir(parents=True)
+        (out_dir / prepare_data.SAVED_DATASET_DIR / "train" / "data-0.arrow").write_bytes(b"arrow")
+
+    monkeypatch.setattr(prepare_data, "_save_dataset_dict", save_with_files)
+    report = prepare_data.prepare(source, tmp_path / "out", FakeTokenizer(), 5, save_to_disk=True)
+    assert report["hf_dataset_sha256"] == {"train/data-0.arrow": hashlib.sha256(b"arrow").hexdigest()}
+
+
+def test_a_source_inside_the_replaced_saved_tree_is_never_deleted(tmp_path):
+    out = tmp_path / "out"
+    source = out / prepare_data.SAVED_DATASET_DIR / "raw"
+    write_split(source, "train", [case("a", 3)])
+    write_split(source, "validation", [case("c", 4)])
+    with pytest.raises(ValueError, match="inside"):
+        prepare_data.prepare(source, out, FakeTokenizer(), 5, save_to_disk=False)
+    assert (source / "train.jsonl").is_file() and (source / "validation.jsonl").is_file()
+
+
+def test_a_report_that_hard_links_or_names_an_input_is_refused(tmp_path):
+    source = tmp_path / "source"
+    write_split(source, "train", [case("a", 3)])
+    write_split(source, "validation", [case("c", 4)])
+    (source / "test.jsonl").write_text('{"id": "t"}\n', encoding="utf-8")
+    write_sums(source, ["train.jsonl", "validation.jsonl"])
+    out = tmp_path / "out"
+    link = tmp_path / "report-link.json"
+    link.hardlink_to(source / "train.jsonl")
+    for target in (source / "test.jsonl", source / "SHA256SUMS", link):
+        before = target.read_bytes()
+        with pytest.raises(ValueError, match="somewhere else"):
+            prepare_data.prepare(source, out, FakeTokenizer(), 5, report_path=target)
+        assert target.read_bytes() == before

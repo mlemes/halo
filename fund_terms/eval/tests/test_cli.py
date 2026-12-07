@@ -244,3 +244,65 @@ def test_generation_requests_thinking_off_unless_sampling_overrides(tmp_path):
     srv.shutdown()
     assert seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
     assert seen[1]["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def _serve_recording(seen):
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"choices": [{"message": {"content": '{"overall": "approvable", "findings": []}'}, "finish_reason": "stop"}]}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a): pass
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _run_fteval(tmp_path, model_spec, sampling, out, expect_ok=True):
+    import yaml
+    case = json.loads((ROOT / "fixtures" / "cases.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    (tmp_path / "cases.jsonl").write_text(json.dumps(case) + "\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {"m": {"backend": "openai", "served_model": "m", **model_spec}}}))
+    (tmp_path / "eval.yaml").write_text(yaml.safe_dump({"dataset": "cases.jsonl", "seeds": [0], "baseline": "m", "sampling": sampling}))
+    return subprocess.run([sys.executable, "-m", "fteval", "run", "--config", str(tmp_path / "eval.yaml"), "--models-file", str(tmp_path / "models.yaml"),
+                           "--models", "m", "--out", str(out)], cwd=ROOT, check=True, capture_output=True, text=True)
+
+
+def test_prediction_records_effective_settings_and_mode(tmp_path):
+    seen = []; srv = _serve_recording(seen)
+    _run_fteval(tmp_path, {"base_url": f"http://127.0.0.1:{srv.server_port}/v1"}, {"temperature": 0.6}, tmp_path / "run")
+    srv.shutdown()
+    row = json.loads((tmp_path / "run" / "predictions.jsonl").read_text().splitlines()[0])
+    assert row["settings"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert row["settings"]["thinking_mode"] == "thinking_off" and row["settings"]["sampling"] == {"temperature": 0.6}
+    report = json.loads((tmp_path / "run" / "report.json").read_text())
+    assert report["models"]["m"]["thinking_modes"] == ["thinking_off"]
+
+
+def test_model_entry_can_omit_or_override_chat_template_kwargs(tmp_path):
+    seen = []; srv = _serve_recording(seen); url = f"http://127.0.0.1:{srv.server_port}/v1"
+    _run_fteval(tmp_path, {"base_url": url, "chat_template_kwargs": None}, {}, tmp_path / "a")
+    _run_fteval(tmp_path, {"base_url": url, "chat_template_kwargs": {"reasoning": "low"}}, {"chat_template_kwargs": {"enable_thinking": True}}, tmp_path / "b")
+    srv.shutdown()
+    assert "chat_template_kwargs" not in seen[0]
+    assert seen[1]["chat_template_kwargs"] == {"reasoning": "low"}  # the model entry beats the eval config
+    modes = [json.loads((tmp_path / d / "predictions.jsonl").read_text().splitlines()[0])["settings"]["thinking_mode"] for d in "ab"]
+    assert modes == ["omitted", "custom"]
+
+
+def test_resume_regenerates_prediction_made_under_other_settings(tmp_path):
+    seen = []; srv = _serve_recording(seen); url = f"http://127.0.0.1:{srv.server_port}/v1"
+    out = tmp_path / "run"
+    _run_fteval(tmp_path, {"base_url": url}, {"chat_template_kwargs": {"enable_thinking": True}}, out)
+    assert len(seen) == 1
+    _run_fteval(tmp_path, {"base_url": url}, {"chat_template_kwargs": {"enable_thinking": True}}, out)
+    assert len(seen) == 1  # same settings: cached
+    second = _run_fteval(tmp_path, {"base_url": url}, {}, out)
+    assert len(seen) == 2 and seen[1]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "regenerating" in second.stderr
+    # an old row with no recorded settings is unknown, so it is regenerated too
+    rows = [json.loads(x) for x in (out / "predictions.jsonl").read_text().splitlines()]
+    (out / "predictions.jsonl").write_text("\n".join(json.dumps({k: v for k, v in r.items() if k != "settings"}) for r in rows) + "\n")
+    _run_fteval(tmp_path, {"base_url": url}, {}, out)
+    srv.shutdown()
+    assert len(seen) == 3
+    assert json.loads((out / "predictions.jsonl").read_text().splitlines()[-1])["settings"]["thinking_mode"] == "thinking_off"

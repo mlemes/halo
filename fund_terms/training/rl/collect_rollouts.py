@@ -107,11 +107,47 @@ def _served_message(reply: dict, case: dict, turn: str) -> dict:
     return message
 
 
+def file_sha256(path) -> str:
+    """The digest of a file's bytes."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def export_digest(path) -> str:
+    """An identity of a model directory, so a revision string is tied to the files actually served: the relative
+    path and size of every file, plus the content of every file up to 16 MiB (config, tokenizer, index). A weight
+    shard is identified by its name and size; the immutable ``--revision`` covers its bytes."""
+    root = Path(path)
+    digest = hashlib.sha256()
+    for file in sorted(item for item in root.rglob("*") if item.is_file()):
+        size = file.stat().st_size
+        digest.update(f"{file.relative_to(root)}\0{size}\0".encode())
+        if size <= 16 * 1024 * 1024:
+            digest.update(file_sha256(file).encode())
+    return digest.hexdigest()
+
+
+def _packet_sha256(case: dict) -> str:
+    """A digest of everything the lookup tool can answer for the case (rules, document text, source, date), so a
+    change to the tool's inputs, such as the review date taken from the case record, cannot slip past a resume."""
+    packet = build_packet(case)
+    document = packet.document
+    body = {
+        "rules": dict(packet),
+        "document": [document.text, document.source, document.date] if document else None,
+    }
+    return _sha256(json.dumps(body, sort_keys=True, ensure_ascii=False))
+
+
 def _manifest(selected: list[dict], **settings) -> dict:
-    """What a resume is bound to: the selected cases, their prompts, and every sampling setting."""
+    """What a resume is bound to: the selected cases, their prompts and lookup packets, and every sampling setting."""
     return {
         "case_ids": [case.get("id") for case in selected],
         "prompt_sha256": {case.get("id"): _sha256(case["messages"][0]["content"]) for case in selected},
+        "packet_sha256": {case.get("id"): _packet_sha256(case) for case in selected},
         "tool_schema_sha256": _tool_schema_sha256(),
         **settings,
     }
@@ -214,12 +250,23 @@ def run(
     max_tokens: int = 6144,
     timeout: float = 3600.0,
     revision: str = "",
+    model_dir: str | None = None,
+    cases_sha256: str | None = None,
 ) -> dict:
     """Collect the selected cases, resuming over an existing output; a failed case is recorded, not fatal.
+
+    ``revision`` (the immutable id of the served checkpoint) is required, and ``model_dir`` binds it to the files
+    mounted: their digest goes in the manifest. ``cases_sha256`` pins the case file; the manifest records the
+    file's digest whether it is given or not, and ``build_groups.py merge`` checks it again.
 
     The first run writes ``<out>.manifest.json`` with the selected cases and every setting, and a resume
     refuses an output whose manifest differs from this run's.
     """
+    if not str(revision).strip():
+        raise ValueError("revision is required: pass the immutable checkpoint id of the model being served")
+    actual_cases = file_sha256(cases_path)
+    if cases_sha256 and cases_sha256 != actual_cases:
+        raise ValueError(f"{cases_path} hashes to {actual_cases}, not the pinned {cases_sha256}")
     selected = select_cases(read_jsonl(cases_path), n_cases, seed)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,6 +275,8 @@ def run(
         selected,
         model=model,
         revision=revision,
+        export_digest=export_digest(model_dir) if model_dir else None,
+        cases_sha256=actual_cases,
         seed=seed,
         n_cases=n_cases,
         group_size=group_size,
@@ -294,7 +343,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--max-tokens", type=int, default=6144)
     parser.add_argument("--timeout", type=float, default=3600.0)
-    parser.add_argument("--revision", default="", help="served checkpoint revision recorded in the manifest")
+    parser.add_argument("--revision", required=True, help="immutable id of the served checkpoint, recorded in the manifest")
+    parser.add_argument("--model-dir", help="the served model directory; its digest is recorded beside --revision")
+    parser.add_argument("--cases-sha256", help="expected sha256 of --cases (the pinned train file)")
     parser.add_argument("--api-key-env", help="environment variable holding the bearer token")
     args = parser.parse_args(argv)
     api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
@@ -317,8 +368,10 @@ def main(argv: list[str] | None = None) -> int:
                 max_tokens=args.max_tokens,
                 timeout=args.timeout,
                 revision=args.revision,
+                model_dir=args.model_dir,
+                cases_sha256=args.cases_sha256,
             )
-        except ManifestMismatch as exc:
+        except (ManifestMismatch, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
     finally:

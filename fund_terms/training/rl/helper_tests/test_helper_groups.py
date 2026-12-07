@@ -171,7 +171,8 @@ def test_cli_round_trip(tmp_path, capsys):
     assert build_groups.main(["prepare", "--rollouts", str(rp), "--out", str(unscored)]) == 0
     assert build_groups.main(["fake-wc", "--in", str(unscored), "--out", str(scored), "--seed", "2"]) == 0
     assert build_groups.main(["merge", "--rollouts", str(rp), "--cases", str(cp),
-                              "--wc-scored", str(scored), "--out-dir", str(out_dir)]) == 0
+                              "--wc-scored", str(scored), "--out-dir", str(out_dir),
+                              "--cases-sha256", build_groups.file_sha256(cp)]) == 0
     report = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
     assert report["kept"] == 1
     for name in ("arm_a.jsonl", "arm_b.jsonl"):

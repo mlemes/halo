@@ -14,6 +14,14 @@ judge:
   # Route only to Baseten: OpenRouter then bills the Baseten key added under BYOK (Baseten Model API credits).
   provider: {only: [baseten], allow_fallbacks: false}
   max_cases: 200
+  # Optional second judge for a two-judge agreement check (any OpenAI-compatible endpoint).
+  # It sees the same prompts as the primary judge and is cached separately in judge_second.jsonl.
+  # Provider routing is never inherited from judge.provider. Disabled unless the env var is set.
+  # second:
+  #   model: <token-factory-model-id>   # an open model from the Token Factory console, not DeepSeek (the primary judge)
+  #   base_url: https://api.tokenfactory.nebius.com/v1
+  #   api_key_env: NEBIUS_API_KEY        # Nebius Token Factory credits
+  #   # provider: {...}                  # only for an OpenRouter base_url; Token Factory takes no provider field
 whitecircle:
   enabled: false
   command: [whitehalo, run, score-offline-grpo, --, whitecircle.example.yaml]   # runs with cwd = this directory

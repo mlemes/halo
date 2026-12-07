@@ -50,6 +50,8 @@ BASE_URL = "http://127.0.0.1:8000/v1"
 TRAIN_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 VLLM_IMAGE = "vllm/vllm-openai:v0.27.1"
 
+TRAIN_GPUS = 8  # torchrun --nproc_per_node; EP=8 with one dispatch group, so data-parallel size 8
+
 # Group size of the full run; the pilot collects 4 completions for each of 8 train cases.
 GROUP_SIZE = 4
 PILOT_GROUP_SIZE = 4
@@ -61,12 +63,11 @@ SCORE_BATCH = 32  # histories per scorer call; a failed call loses at most one b
 app = modal.App(APP_NAME)
 volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 
-# CPU scoring: Halo from this checkout with the `whitecircle` extra, which carries the whitecircle SDK.
-# copy=True bakes the checkout into the image: a runtime mount is not there yet when `pip install -e` runs at build time.
-halo_cpu_image = (
-    modal.Image.debian_slim(python_version="3.12")
-    .add_local_dir(str(REPO), remote_path=REMOTE_REPO, copy=True, ignore=[".git", "**/__pycache__", "**/*.pyc"])
-    .run_commands(f"pip install --no-cache-dir -e '{REMOTE_REPO}[whitecircle]'")
+# CPU scoring: the released Halo image, which already carries Halo 1.3.0 with its compiled dependencies and the
+# `whitecircle` extra (its Dockerfile exports `--extra whitecircle`), with this checkout mounted. Nothing is
+# pip-installed here: Halo's causal-conv1d needs a CUDA toolchain to build, which a plain CPU image does not have.
+halo_cpu_image = modal.Image.from_registry(TRAIN_IMAGE).add_local_dir(
+    str(REPO), remote_path=REMOTE_REPO, ignore=[".git", "**/__pycache__", "**/*.pyc"]
 )
 
 # Rollouts: the vLLM image, so the server and collect_rollouts.py share one container.
@@ -150,11 +151,15 @@ def rollouts(
     n_cases: int,
     group_size: int,
     seed: int,
+    revision: str,
+    cases_sha256: str,
     temperature: float = TEMPERATURE,
     max_tokens: int = ROLLOUT_MAX_TOKENS,
-    revision: str = "",
 ) -> str:
-    """Serve the V2 export from the Volume, then collect `group_size` completions for each of `n_cases` cases."""
+    """Serve the V2 export from the Volume, then collect `group_size` completions for each of `n_cases` cases.
+
+    `revision` is the immutable id of the export and is required; the manifest also records a digest of the mounted
+    files (`--model-dir`) so the id cannot be reused for another export. `cases_sha256` pins the train case file."""
     _mkdirs(f"{DATA_DIR}/rollouts")
     server = subprocess.Popen(VLLM_COMMAND, stdout=sys.stdout, stderr=sys.stderr)
     try:
@@ -183,6 +188,10 @@ def rollouts(
                 str(max_tokens),
                 "--revision",
                 revision,
+                "--model-dir",
+                MODEL_DIR,
+                "--cases-sha256",
+                cases_sha256,
             ],
             cwd=RL_DIR,
         )
@@ -202,13 +211,24 @@ def rollouts(
     volumes={VOLUME_MOUNT: volume},
     timeout=6 * 3600,
 )
-def score(cases: str, rollouts_path: str, tag: str, expected_policies: int = 3, group_size: int = GROUP_SIZE) -> str:
+def score(
+    cases: str,
+    rollouts_path: str,
+    tag: str,
+    cases_sha256: str,
+    active_policies: int,
+    expected_policies: int = 3,
+    group_size: int = GROUP_SIZE,
+) -> str:
     """Prepare the groups, score only the unresolved ones with the White Circle policies, and merge the arms.
 
     The scorer rewrites its output file, so it runs on the rows with no cached score only; every resolved row is
     folded into a cache keyed by transcript hash and policy config (see wc_cache.py). The merge counts the prompt
     tokens with the V2 tokenizer and drops over-cap groups from both arms; the cap is the arm configs' own
-    `max_prompt_length`, so one number rules the drop and the training.
+    `max_prompt_length`, so one number rules the drop and the training; the same holds for `max_completion_length`.
+    Lengths are Halo's own (`build_groups.halo_measurer`). `active_policies` is the operator's count of policies
+    active in the White Circle environment (the scorer applies no policy filter), and `cases_sha256` pins the train
+    case file the splits are read from.
     """
     import yaml
 
@@ -218,14 +238,20 @@ def score(cases: str, rollouts_path: str, tag: str, expected_policies: int = 3, 
 
     wc_config = Path(f"{RL_DIR}/config/score_wc.yaml")
     config_text = wc_config.read_text(encoding="utf-8")
-    wc_cache.check_policy_config(config_text, expected_policies)
-    caps = {
-        yaml.safe_load(Path(f"{RL_DIR}/config/grpo_arm_{arm}.yaml").read_text(encoding="utf-8"))["max_prompt_length"]
-        for arm in ("a", "b")
-    }
-    if len(caps) != 1:
-        raise SystemExit(f"the two arm configs disagree on max_prompt_length: {sorted(caps)}")
-    cap = caps.pop()
+    wc_cache.check_policy_config(config_text, expected_policies, active_policies)
+    # The cache key covers the policy file and the operator's active-policy count, so a changed server condition
+    # never reuses a score.
+    config_text = f"{config_text}\n# active_policies={active_policies}\n"
+    specs = [
+        yaml.safe_load(Path(f"{RL_DIR}/config/grpo_arm_{arm}.yaml").read_text(encoding="utf-8")) for arm in ("a", "b")
+    ]
+    caps = {}
+    for key in ("max_prompt_length", "max_completion_length"):
+        values = {spec[key] for spec in specs}
+        if len(values) != 1:
+            raise SystemExit(f"the two arm configs disagree on {key}: {sorted(values)}")
+        caps[key] = values.pop()
+    cap, completion_cap = caps["max_prompt_length"], caps["max_completion_length"]
     unscored = f"{DATA_DIR}/unscored/{tag}.jsonl"
     todo = f"{DATA_DIR}/unscored/{tag}.todo.jsonl"
     fresh = f"{DATA_DIR}/wc/{tag}.fresh.jsonl"
@@ -240,7 +266,11 @@ def score(cases: str, rollouts_path: str, tag: str, expected_policies: int = 3, 
     rows = read_jsonl(unscored)
     cache = wc_cache.load_cache(cache_path)
     unresolved = wc_cache.split_unresolved(rows, cache, config_text)
-    print(f"white circle: {len(rows) - len(unresolved)} cached, {len(unresolved)} to score", flush=True)
+    print(
+        f"white circle: {wc_cache.unpriced_completions(rows, cache, config_text)} completions to score "
+        f"in {len(unresolved)} of {len(rows)} rows",
+        flush=True,
+    )
     # Batches, so a scorer failure keeps the batches already priced (each batch is cached before the next starts).
     for start in range(0, len(unresolved), SCORE_BATCH):
         with open(todo, "w", encoding="utf-8") as handle:
@@ -262,6 +292,9 @@ def score(cases: str, rollouts_path: str, tag: str, expected_policies: int = 3, 
         )
         wc_cache.absorb(cache_path, read_jsonl(fresh), cache, config_text)
         volume.commit()
+    left = wc_cache.unpriced_completions(rows, cache, config_text)
+    if left:
+        print(f"white circle: {left} completions still unpriced; rerun this step to retry only those", flush=True)
     with open(wc_scored, "w", encoding="utf-8") as handle:
         for row in wc_cache.assemble(rows, cache, config_text):
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -285,6 +318,10 @@ def score(cases: str, rollouts_path: str, tag: str, expected_policies: int = 3, 
             MODEL_DIR,
             "--max-prompt-tokens",
             str(cap),
+            "--max-completion-tokens",
+            str(completion_cap),
+            "--cases-sha256",
+            cases_sha256,
         ],
         cwd=RL_DIR,
     )
@@ -315,12 +352,19 @@ def pilot_spec(spec: dict) -> dict:
 def train(arm: str, data_dir: str = DATA_DIR, tag: str = "", pilot: bool = False) -> str:
     """One offline-GRPO run for arm 'a' (task score) or 'b' (task score x White Circle pass fraction).
 
-    Refuses to start when the merge report says the arm has no unequal-reward group (no gradient), or when the
-    config's `max_prompt_length` is not the cap the merge counted against (Halo would truncate silently).
+    Refuses to start when the arm could train on no unequal-reward group once Halo has held out `test_size` of the
+    groups and trimmed the rows to equal batches across the 8 DP ranks (`arm_guard.py`, worst case), or when the
+    config's `max_prompt_length` / `max_completion_length` is not the cap the merge counted against (Halo would
+    truncate silently). After the run it compares the newest checkpoint with the V2 export and fails when no
+    parameter changed (`param_check.py`), which makes the pilot's parameter-change check automatic.
     """
     if arm not in ("a", "b"):
         raise ValueError(f"arm must be 'a' or 'b', got {arm!r}")
     import yaml
+
+    sys.path.insert(0, RL_DIR)
+    import arm_guard
+    import param_check
 
     config = f"{RL_DIR}/config/grpo_arm_{arm}.yaml"
     spec = yaml.safe_load(Path(config).read_text(encoding="utf-8"))
@@ -328,13 +372,16 @@ def train(arm: str, data_dir: str = DATA_DIR, tag: str = "", pilot: bool = False
     if not report_path.exists():
         report_path = Path(DATA_DIR) / "groups" / (tag or "v2") / "report.json"
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    if not report.get("unequal_reward_groups", {}).get(f"arm_{arm}"):
-        raise SystemExit(f"arm {arm}: no group with unequal rewards in {report_path}; nothing to learn from")
     lengths = report.get("lengths")
     if not lengths or lengths.get("cap") != spec["max_prompt_length"]:
         raise SystemExit(
             f"max_prompt_length {spec['max_prompt_length']} was not the cap the groups were counted against "
             f"({lengths and lengths.get('cap')}); rerun the score step"
+        )
+    if lengths.get("completion_cap") != spec["max_completion_length"]:
+        raise SystemExit(
+            f"max_completion_length {spec['max_completion_length']} was not the cap the groups were counted against "
+            f"({lengths.get('completion_cap')}); rerun the score step"
         )
     output_dir = f"{DATA_DIR}/runs/grpo-arm-{arm}"
     if data_dir != DATA_DIR or tag or pilot:
@@ -351,16 +398,25 @@ def train(arm: str, data_dir: str = DATA_DIR, tag: str = "", pilot: bool = False
         output_dir = spec["output_dir"]
         config = f"/tmp/grpo_arm_{arm}{suffix}.yaml"
         Path(config).write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
+    # After the pilot copy is written, so the guard sees the split the run really uses (the pilot holds none out).
+    outlook = arm_guard.check_arm_can_learn(
+        report, arm, test_size=spec.get("test_size"), dp=TRAIN_GPUS, batch_size=spec.get("per_device_train_batch_size", 1)
+    )
+    print(f"arm {arm}: worst-case training outlook {outlook}", flush=True)
     _run(
         [
             "torchrun",
-            "--nproc_per_node=8",
+            f"--nproc_per_node={TRAIN_GPUS}",
             "scripts/training/grpo/offline.py",
             config,
         ],
         cwd=REMOTE_REPO,
     )
     volume.commit()
+    checkpoint = param_check.latest_checkpoint(output_dir)
+    if checkpoint is None:
+        raise SystemExit(f"no safetensors checkpoint under {output_dir}: the parameter-change check cannot run")
+    print(json.dumps(param_check.require_change(MODEL_DIR, checkpoint, label=f"arm {arm} vs the V2 export")), flush=True)
     return output_dir
 
 
@@ -376,6 +432,8 @@ def main(
     cases: str = CASES_FILE,
     policies: int = 3,
     revision: str = "",
+    cases_sha256: str = "",
+    active_policies: int = -1,
 ) -> None:
     """Run a step, or every step in order, on the `ft-rl` Volume.
 
@@ -395,13 +453,20 @@ def main(
         group = group_size or GROUP_SIZE
     if step in ("rollouts", "all") and not revision:
         raise SystemExit("pass --revision <immutable checkpoint id> (the V2 export's commit or hash): a resume is bound to it")
+    if step in ("rollouts", "score", "all") and not cases_sha256:
+        raise SystemExit("pass --cases-sha256 <sha256 of the train case file on the Volume>: the splits are read from it")
+    if step in ("score", "all") and active_policies < 0:
+        raise SystemExit(
+            "pass --active-policies <n>: the number of policies active in the White Circle environment (the scorer "
+            "applies no policy filter, so the policy list in score_wc.yaml does not decide it)"
+        )
     run_tag = tag or ("pilot" if pilot else "v2")
     rollouts_path = f"{DATA_DIR}/rollouts/{run_tag}.jsonl"
 
     if step in ("rollouts", "all"):
-        print(rollouts.remote(cases, rollouts_path, n, group, seed, revision=revision))
+        print(rollouts.remote(cases, rollouts_path, n, group, seed, revision, cases_sha256))
     if step in ("score", "all"):
-        groups_dir = score.remote(cases, rollouts_path, run_tag, policies, group)
+        groups_dir = score.remote(cases, rollouts_path, run_tag, cases_sha256, active_policies, policies, group)
         print(groups_dir)
         if step == "all":
             for one in ("a", "b"):

@@ -36,7 +36,7 @@ def test_source_parses_and_holds_the_pinned_contract():
     for needle in (
         "H200:8",
         "hopper-1.3.0",
-        "7124749721ec586f3cd35d0381e58abe4e3e64ac",
+        "4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b",
         "ft-sft-checkpoints",
         "ft-sft-data",
         "ft-hf-cache",
