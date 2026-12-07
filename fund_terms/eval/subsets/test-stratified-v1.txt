@@ -1,5 +1,5 @@
 # dataset: /mnt/hdd1/fund-casegen/dataset/test.jsonl
-# dataset_sha256: f7f9b38785fa4cbafcdc58175a53c4805477b076044c6ade1c5b7469566d4503
+# dataset_sha256: 6d6c45cd879c36adba20802db191530c1448dbce3567fedb0357e10a408bc216
 # salt: fteval-test-stratified-v1  fraction: 0.29
 # cases: 1483 of 4697  families: 234 of 234  added for family coverage: 15
 # countries: {'BR': 827, 'US': 656}

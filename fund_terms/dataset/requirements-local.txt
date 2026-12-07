@@ -1,0 +1,10 @@
+# Python 3.11+; install with pip install -r requirements-local.txt.
+pdfplumber==0.11.11
+#
+# Local system tools used offline (no network, Firecrawl, LLM or account access):
+#   poppler-utils: pdftotext, pdfinfo  (tested with Poppler 26.01.0)
+#   optional, only when --ocr is requested: pdftoppm from poppler-utils,
+#     tesseract-ocr plus the requested language data (default: por)
+#
+# Process with -B to avoid bytecode, for example:
+#   python3 -B candidate/dataset/process_local_sources.py --help

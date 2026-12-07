@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "schema": "us-interval-strategy-evidence",
+  "note": "Date-specific primary-source anchors for Rule 23c-3 interval funds. Filing dates are inclusive; no rule is extrapolated outside its stated interval. Private real-estate fund-of-funds structures use the Alternative Funds of Funds category when they invest primarily through institutional private funds; the upper date remains the frozen acquisition cutoff.",
+  "rules": [
+    {
+      "cik": "0001467631",
+      "category": "Equity",
+      "from": "2010-06-22",
+      "through": null,
+      "proof_url": "https://www.sec.gov/Archives/edgar/data/1467631/000093041310003523/c61844_n23c3a.htm"
+    },
+    {
+      "cik": "0001580733",
+      "category": "Equity",
+      "from": "2014-02-21",
+      "through": "2020-08-14",
+      "proof_url": "https://www.sec.gov/Archives/edgar/data/1580733/000119312514062573/d670120dn23c3a.htm"
+    },
+    {
+      "cik": "0002004413",
+      "category": "Alternative Funds of Funds",
+      "from": "2024-06-27",
+      "through": null,
+      "proof_url": "https://www.sec.gov/Archives/edgar/data/2004413/000158064224003333/beaconpointe_n2a.htm"
+    },
+    {
+      "cik": "0001551047",
+      "category": "Alternative Funds of Funds",
+      "from": "2019-01-28",
+      "through": "2025-06-09",
+      "proof_url": "https://www.sec.gov/Archives/edgar/data/1551047/000139834419001143/fp0038496_486bpos.htm"
+    },
+    {
+      "cik": "0001597634",
+      "category": "Alternative Funds of Funds",
+      "from": "2019-01-29",
+      "through": null,
+      "proof_url": "https://www.sec.gov/Archives/edgar/data/1597634/000139834419001200/fp0038684_486bpos.htm"
+    }
+  ]
+}

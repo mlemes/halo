@@ -28,6 +28,13 @@ def lines(path):
     return [json.loads(x) for x in pathlib.Path(path).read_text(encoding="utf-8").splitlines() if x.strip()]
 
 
+def latest(rows):
+    # A resumed run appends a new row when it retries a failed request; the last row per key wins.
+    out={}
+    for r in rows: out[(r["model"],r["case_id"],r["seed"])]=r
+    return list(out.values())
+
+
 def load_yaml(path):
     with open(path, encoding="utf-8") as f: return yaml.safe_load(f) or {}
 
@@ -92,7 +99,7 @@ def prediction_for(model, case, seed, models_path, sampling):
 
 def summarize(run_dir):
     root=pathlib.Path(run_dir); manifest=json.loads((root/"manifest.json").read_text(encoding="utf-8"))
-    rows=lines(root/"scores.jsonl"); predrows=lines(root/"predictions.jsonl")
+    rows=latest(lines(root/"scores.jsonl")); predrows=latest(lines(root/"predictions.jsonl"))
     models=sorted(manifest["models"]); seeds=manifest["config"]["seeds"]
     report={"baseline":manifest["config"].get("baseline"),"models":{},"comparisons":{},"scorecard":[]}
     per_model={}
@@ -253,10 +260,11 @@ def run(args):
         except (OSError,subprocess.CalledProcessError):
             pass
         dump(manifest_path,manifest)
-    old_predictions=lines(out/"predictions.jsonl")
+    old_predictions=latest(lines(out/"predictions.jsonl"))
     pred_by_key={(r["model"],r["case_id"],r["seed"]):r for r in old_predictions}
-    existing=set(pred_by_key)
-    scored={(r["model"],r["case_id"],r["seed"]) for r in lines(out/"scores.jsonl")}
+    # A request that failed (HTTP error, timeout) is sent again on resume; a truncated answer is not.
+    existing={k for k,r in pred_by_key.items() if not r.get("error")}
+    scored={(r["model"],r["case_id"],r["seed"]) for r in lines(out/"scores.jsonl")}&existing
     sampling=ec.get("sampling",{})
     append_lock=threading.Lock()
     def persist_score(name,case,seed,pred,record=None):
@@ -302,7 +310,7 @@ def optional_stages(out, ec, specs, names, cases, eval_path):
         cache_path=out/"judge.jsonl"; cache_rows=lines(cache_path)
         cached={r.get("key"):r for r in cache_rows if any(r.get(k) is not None for k in ("edit_acceptability","question_acceptability")) or r.get("error")}
         credited={(r.get("key"),r.get("model")) for r in cache_rows}
-        scores=lines(out/"scores.jsonl"); max_cases=int(judge.get("max_cases",200))
+        scores=latest(lines(out/"scores.jsonl")); max_cases=int(judge.get("max_cases",200))
         # Score rows omit the prompt (about 280k characters per case); look it up from the dataset.
         prompts={c["id"]:c["messages"][0]["content"] for c in cases}
         keyenv=judge.get("api_key_env","OPENROUTER_API_KEY"); api_key=os.getenv(keyenv,"")

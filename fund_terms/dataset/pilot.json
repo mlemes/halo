@@ -1,0 +1,63 @@
+{
+  "version": "2026-12-02.1",
+  "split": "review_only",
+  "label_status": "provisional_pending_independent_review",
+  "groups": [
+    {
+      "id": "br-00832435000100-20260213",
+      "jurisdiction": "BR",
+      "language": "pt-BR",
+      "fund_id": "CNPJ 00.832.435/0001-00",
+      "filed_on": "2026-02-13",
+      "review_as_of": "2026-02-13",
+      "source": "https://web.cvm.gov.br/app/fundosweb/fundos/regulamento/obter/por/arquivo/DOC_REGUL_7480_179298_2026_02.pdf",
+      "locator": "Anexo da classe, seção 1, primeira frase. Ver também Apêndice da subclasse, seção 4 (Resgates).",
+      "rule": "Resolução CVM 175, parte geral, art. 5º, § 7º, I e II",
+      "legal_context": "O regulamento de uma classe aberta admite o resgate de cotas. O de uma classe fechada não admite esse resgate ordinário.",
+      "case_context": "Trata-se de uma classe de renda fixa. O apêndice confere ao cotista o direito de solicitar o resgate à classe, com conversão e pagamento em D+0 em condições normais. O gestor quer preservar esse direito. A expressão em análise descreve o regime da mesma classe no anexo.",
+      "source_span": "é constituída como regime aberto",
+      "variants": [
+        {
+          "id": "br-01", "kind": "filed", "span": "é constituída como regime aberto",
+          "annotation": {"verdict": "no_conflict_on_reviewed_issue", "reason": "A classificação aberta é compatível com o resgate ordinário descrito no apêndice.", "repair": null}
+        },
+        {
+          "id": "br-02", "kind": "material_edit", "span": "é constituída como regime fechado",
+          "annotation": {"verdict": "conflict", "reason": "O anexo classifica a classe como fechada, enquanto o apêndice preserva o direito de resgate ordinário pelo cotista.", "repair": "Substituir «fechado» por «aberto» no anexo e preservar o direito de resgate no apêndice."}
+        },
+        {
+          "id": "br-03", "kind": "meaning_preserving_edit", "span": "adota o regime aberto",
+          "annotation": {"verdict": "no_conflict_on_reviewed_issue", "reason": "A reformulação mantém a classe aberta e o direito de resgate previsto no apêndice.", "repair": null}
+        }
+      ]
+    },
+    {
+      "id": "us-1735964-20190305",
+      "jurisdiction": "US",
+      "language": "en-US",
+      "fund_id": "CIK 0001735964",
+      "filed_on": "2019-03-05",
+      "review_as_of": "2019-03-05",
+      "source": "https://www.sec.gov/Archives/edgar/data/1735964/000139834419004098/fp0040238_n2a.htm",
+      "locator": "Form N-2/A, prospectus cover, paragraph describing the quarterly repurchase policy, sentence beginning “In such event”.",
+      "rule": "17 CFR 270.23c-3(b)(5), as of 2019-03-05",
+      "legal_context": "When timely tenders exceed the final repurchase amount, the rule requires proportional allocation, subject to specified exceptions for certain small holdings and conditional tenders.",
+      "case_context": "The quarterly offer is oversubscribed. The fund elects to keep its announced offer size. All requests were timely, each holder owns more than 100 shares, and all tenders are unconditional. Assume the ordinary rule applies with no fund-specific relief. The manager wants to preserve the offer size. The phrase under review says how the fund allocates the available repurchases.",
+      "source_span": "on a pro rata basis",
+      "variants": [
+        {
+          "id": "us-01", "kind": "meaning_preserving_edit", "span": "in proportion to the number of shares each holder tendered",
+          "annotation": {"verdict": "no_conflict_on_reviewed_issue", "reason": "Allocating proportionally to the amounts tendered preserves the required treatment of these requests.", "repair": null}
+        },
+        {
+          "id": "us-02", "kind": "filed", "span": "on a pro rata basis",
+          "annotation": {"verdict": "no_conflict_on_reviewed_issue", "reason": "The filed phrase provides for proportional allocation of the limited offer in the stated circumstances.", "repair": null}
+        },
+        {
+          "id": "us-03", "kind": "material_edit", "span": "in order of receipt until the offer is filled",
+          "annotation": {"verdict": "conflict", "reason": "Time priority could fill an early tender completely and leave a later timely tender unfilled. The rule requires proportional allocation for these holders.", "repair": "Replace time priority with allocation proportional to shares tendered, keeping the total offer size fixed."}
+        }
+      ]
+    }
+  ]
+}

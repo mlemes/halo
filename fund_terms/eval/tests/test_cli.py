@@ -154,3 +154,35 @@ def test_truncated_answer_is_reported(tmp_path):
     assert report["models"]["m"]["slices"]["all"]["truncated_rate"]["mean"] == 1.0
     pred = json.loads((tmp_path / "run" / "predictions.jsonl").read_text().splitlines()[0])
     assert pred["finish_reason"] == "length" and pred["reasoning_chars"] == 50
+
+
+def test_resume_retries_failed_requests(tmp_path):
+    # A request that failed in the first run is sent again on resume and replaces the error.
+    import http.server, json, subprocess, sys, threading, yaml
+    from pathlib import Path
+    state = {"fail": True, "calls": 0}
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"])); state["calls"] += 1
+            if state["fail"]:
+                self.send_response(400); self.end_headers(); return
+            body = json.dumps({"choices": [{"message": {"content": '{"overall": "approvable", "findings": []}'}, "finish_reason": "stop"}]}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    root = Path(__file__).resolve().parents[1]
+    case = json.loads((root / "fixtures" / "cases.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    (tmp_path / "cases.jsonl").write_text(json.dumps(case) + "\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {"m": {"backend": "openai", "base_url": f"http://127.0.0.1:{srv.server_port}/v1", "served_model": "m"}}}))
+    (tmp_path / "eval.yaml").write_text(yaml.safe_dump({"dataset": "cases.jsonl", "seeds": [0], "baseline": "m"}))
+    cmd = [sys.executable, "-m", "fteval", "run", "--config", str(tmp_path / "eval.yaml"), "--models-file", str(tmp_path / "models.yaml"), "--models", "m", "--out", str(tmp_path / "run")]
+    subprocess.run(cmd, cwd=root, check=True)
+    state["fail"] = False; before = state["calls"]
+    subprocess.run(cmd, cwd=root, check=True)
+    assert state["calls"] == before + 1
+    subprocess.run(cmd, cwd=root, check=True)  # nothing left to retry
+    assert state["calls"] == before + 1
+    srv.shutdown()
+    report = json.loads((tmp_path / "run" / "report.json").read_text())
+    assert report["models"]["m"]["slices"]["all"]["errors"]["mean"] == 0
+    assert report["models"]["m"]["slices"]["all"]["parse_rate"]["mean"] == 1.0
