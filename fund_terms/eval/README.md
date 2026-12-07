@@ -42,7 +42,7 @@ Each call:
 
 The second call reuses the base answers already in `runs/official`, so the report shows both versions and their paired comparison. Useful options: `--seeds`, `--cases all` (every case in `--dataset`), `--dataset` (local path or `hf://datasets/REPO@REVISION/PATH`), `--extra-vllm-args '--tensor-parallel-size 2'`, `--base-url` (score an already running server), `--server-cmd` (replace the vLLM command; `{port}` is substituted) and `--dry-run`.
 
-Tested locally on 2026-12-06 with `--server-cmd` running Nemotron 3 Nano 4B on llama.cpp (RTX 3070): Hub download and SHA check, server start and stop, 2 cases × 2 seeds, then a second version merged into the same run with its paired comparison. Lightning on vLLM has not run yet (needs a Hopper GPU).
+Tested locally on 2026-12-06 with `--server-cmd` running Nemotron 3 Nano 4B on llama.cpp (RTX 3070): Hub download and SHA check, server start and stop, 2 cases × 2 seeds, then a second version merged into the same run with its paired comparison. Inside the Halo vLLM image (`public.ecr.aws/whitecircle/halo:vllm-0.32.0`, pulled 2026-12-06): Python 3.12, vLLM 0.32.0, PyYAML, httpx and huggingface_hub are present, all 60 tests pass, and every vLLM flag `reproduce` passes is defined in that vLLM version (checked in its source, since this machine has no container GPU access). Lightning on vLLM has not run yet (needs a Hopper GPU).
 
 **On Hugging Face Jobs:** `hfjobs/run_eval_job.py` uploads the code and case lists and runs the same `fteval reproduce` in one GPU job on the Halo vLLM image (`--both` scores base and adapter in one job). See the docstring.
 
@@ -82,7 +82,7 @@ python3 -m fteval serve --models-file models.yaml --model sft-v2
 # prints: FTEVAL_MODEL=... FTEVAL_REVISION=... modal deploy fteval/modal_app.py
 ```
 
-Run the printed command, then paste the URL that `modal deploy` prints into `base_url`. Each version is deployed as its own app (`fteval-serve-<name>`), so versions can run side by side. The server follows the model card's validated single-H100 vLLM recipe: image `vllm/vllm-openai:v0.27.1`, reasoning parser `nemotron_v3`, prefix caching for the shared rules text and a 262,144-token context (the longest prompt is about 148k tokens). An idle container stops after 5 minutes (`scaledown_window=300`), and at most one container runs (`max_containers=1`).
+Run the printed command, then paste the URL that `modal deploy` prints into `base_url`. Each version is deployed as its own app (`fteval-serve-<name>`), so versions can run side by side. The server follows the model card's validated single-H100 vLLM recipe on Halo 1.3.0's vLLM image (`public.ecr.aws/whitecircle/halo:vllm-0.32.0`): reasoning parser `nemotron_v3`, prefix caching for the shared rules text and a 262,144-token context (the longest prompt is about 148k tokens). An idle container stops after 5 minutes (`scaledown_window=300`), and at most one container runs (`max_containers=1`).
 
 **Cost:** deploying and evaluating uses paid GPU time. The full test split is 1,570 cases of about 70k prompt tokens, and each seed sends every case once. Measure throughput on a `limit: 20` run before a full run.
 

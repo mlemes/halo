@@ -24,7 +24,7 @@ GPU_COUNT = int(FTEVAL["FTEVAL_GPU"].rsplit(":", 1)[-1]) if ":" in FTEVAL["FTEVA
 # One app per served name, so deploying another model version never replaces this one.
 app = modal.App("fteval-serve-" + FTEVAL["FTEVAL_SERVED_NAME"])
 cache = modal.Volume.from_name("fteval-hf-cache", create_if_missing=True)
-image = modal.Image.from_registry("vllm/vllm-openai:v0.27.1").pip_install("huggingface_hub")
+image = modal.Image.from_registry("public.ecr.aws/whitecircle/halo:vllm-0.32.0")  # Halo 1.3.0's vLLM image, same as fteval reproduce.pip_install("huggingface_hub")
 
 
 @app.function(
