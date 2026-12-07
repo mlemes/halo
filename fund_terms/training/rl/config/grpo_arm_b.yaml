@@ -1,0 +1,81 @@
+# Offline GRPO — Fund Terms Review, RL stage: two matched arms (grpo_arm_a.yaml, grpo_arm_b.yaml), EP=8, one 8-GPU node.
+# Arm A rewards a completion with the task score alone; arm B with task score x White Circle pass fraction. Both arms
+# read the same prompts and completions from one rollout file split by build_groups.py merge, and share seed 1234, so
+# only `dataset`, `output_dir` and `run_name` differ between the two files.
+# Model: the V2 export of the SFT checkpoint, staged on the `ft-rl` Volume at /vol/checkpoints/v2-export.
+# Launch: torchrun --nproc_per_node=8 scripts/training/grpo/offline.py <this config>
+#         (report_to is none: no W&B secret is mounted.)
+# See agent-docs/models/nemotron-h.md and agent-docs/training-methods/grpo/offline.md.
+
+# --- Model ---
+model_name_or_path: /vol/checkpoints/v2-export   # PLACEHOLDER: V2 export on the ft-rl Volume
+moe_balancing: none                   # the release's bias still routes; none leaves it where it ships
+
+# --- Parallelism (EP=8: one dispatch group, DP=8) ---
+expert_parallel_size: 8               # 128 routed experts -> 16/rank
+
+# --- Dataset ---
+# Rows: {"prompt", "completions", "rewards", "tools"} from build_groups.py merge; prompt holds the case and the
+# lookup turn, completions hold the final answers.
+dataset:
+- /vol/rl/arm_b.jsonl
+test_size: 0.05
+tools_field: tools                    # the lookup schema each prompt was served with; build_groups.py writes it per row
+
+# --- Offline GRPO Hyperparameters ---
+loss_type: dapo                       # token mean over every row of the optimizer step, each weighted 1/group_size
+initial_min_log_prob: -0.5            # schedules to -3.0
+use_chunked_grpo_logprobs: true       # no [tokens x 131k] logits plane
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 1.0
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true                 # EP requires reentrant GC (the trainer force-promotes false)
+learning_rate: 5.0e-06
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 10                      # the pilot copy (modal_app.py train --pilot) sets 0: 8 groups are one step
+seed: 1234                            # identical in both arms
+
+# --- Sequence Lengths ---
+max_prompt_length: 131072             # MEASURED SETTING, not a default. Halo keeps the END of an over-long prompt, so a
+                                      # prompt above it loses the task instructions and rules. modal_app.py's score step
+                                      # counts every history (chat template + tools) with the V2 tokenizer against this
+                                      # value, drops longer groups from both arms and records it in report.json; the
+                                      # train step refuses a different value. SFT train max was 126,691 tokens (mean
+                                      # 54.6k) before the lookup turn. GPU memory at 131072 is NOT yet measured.
+max_completion_length: 6144           # the rollout cap the completions were collected with
+
+# --- Output ---
+# Per-arm paths: arm A writes runs/grpo-arm-a and logs as grpo-arm-a; arm B uses the b spelling of both.
+output_dir: /vol/rl/runs/grpo-arm-b
+run_name: grpo-arm-b
+save_steps: 1000                      # each save ~59 GiB
+eval_strategy: steps
+eval_steps: 50
+save_total_limit: 1
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Generation Callback ---
+num_eval_examples: 10
+
+# --- Data ---
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
+
+# --- PEFT (optional) ---
+use_peft: false
+
+# --- Tokens ---
+# The tokenizer pads with its eos, <|im_end|>; <unk> is the pad id the release's config records, so an export keeps it.
+pad_token: <unk>

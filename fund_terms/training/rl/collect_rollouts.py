@@ -1,0 +1,337 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Collect one lookup tool call and a group of completions per case, from an OpenAI-compatible server."""
+
+import argparse
+import hashlib
+import json
+import os
+import random
+import sys
+from pathlib import Path
+
+import _paths  # noqa: F401
+import httpx
+
+from lookup_tool import TOOL_NAME, TOOL_SCHEMA, build_packet, execute_tool_call
+from task_score import case_gold
+
+STRATA = ("clean", "conflict", "missing_evidence")
+
+# The served template renders <think> when thinking is on; finals are scored on the answer alone, and a
+# reasoning trace returned here would be dropped on the floor, so both turns ask for it off explicitly.
+THINKING_KWARGS = {"enable_thinking": False}
+
+
+def _sha256(text: str) -> str:
+    """The digest the manifest records for a prompt or a schema."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _tool_schema_sha256() -> str:
+    """A digest of the tool schema, so a resume cannot mix histories built from two schemas."""
+    return _sha256(json.dumps(TOOL_SCHEMA, sort_keys=True))
+
+
+class NoLookupCall(RuntimeError):
+    """The lookup turn ended without a tool call, so the case has no history to sample from."""
+
+
+class ManifestMismatch(RuntimeError):
+    """An existing output was collected with different cases or settings, so resuming it would mix runs."""
+
+
+def stratum(case: dict) -> str:
+    """A case's bucket: no gold finding, some missing evidence, or only conflicts."""
+    findings = case_gold(case).get("findings") or []
+    if not findings:
+        return "clean"
+    if any(finding.get("type") == "insufficient_information" for finding in findings):
+        return "missing_evidence"
+    return "conflict"
+
+
+def select_cases(cases: list[dict], n: int, seed: int) -> list[dict]:
+    """``n`` training cases, split as evenly as the strata allow: a short stratum yields its share
+    to the others, one case at a time, in STRATA order."""
+    pools: dict[str, list[dict]] = {name: [] for name in STRATA}
+    for case in cases:
+        if case.get("split") == "train":
+            pools[stratum(case)].append(case)
+    rng = random.Random(seed)
+    for name in STRATA:
+        rng.shuffle(pools[name])
+    n = max(0, n)
+    share, remainder = divmod(n, len(STRATA))
+    take = [min(share + (1 if index < remainder else 0), len(pools[name])) for index, name in enumerate(STRATA)]
+    missing = n - sum(take)
+    while missing > 0:
+        progressed = False
+        for index, name in enumerate(STRATA):
+            if missing == 0:
+                break
+            if take[index] < len(pools[name]):
+                take[index] += 1
+                missing -= 1
+                progressed = True
+        if not progressed:
+            break
+    return [case for index, name in enumerate(STRATA) for case in pools[name][: take[index]]]
+
+
+def read_jsonl(path) -> list[dict]:
+    """Every non-blank line of a JSONL file, parsed."""
+    with Path(path).open(encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+def _chat_url(client) -> str:
+    """The completions endpoint, from the client's base URL (an OpenAI root such as ``.../v1``)."""
+    base = str(getattr(client, "base_url", "") or "").rstrip("/")
+    return base + "/chat/completions" if base else "chat/completions"
+
+
+def _body(client, payload: dict) -> dict:
+    response = client.post(_chat_url(client), json=payload)
+    response.raise_for_status()
+    return response.json()
+
+
+def _served_message(reply: dict, case: dict, turn: str) -> dict:
+    """The served message, refusing one that carries reasoning: the training render would drop it."""
+    message = reply["choices"][0]["message"]
+    for key in ("reasoning", "reasoning_content"):
+        if message.get(key):
+            raise RuntimeError(
+                f"case {case.get('id')}: the {turn} turn returned {key}, so served and trained histories differ"
+            )
+    return message
+
+
+def _manifest(selected: list[dict], **settings) -> dict:
+    """What a resume is bound to: the selected cases, their prompts, and every sampling setting."""
+    return {
+        "case_ids": [case.get("id") for case in selected],
+        "prompt_sha256": {case.get("id"): _sha256(case["messages"][0]["content"]) for case in selected},
+        "tool_schema_sha256": _tool_schema_sha256(),
+        **settings,
+    }
+
+
+def _check_manifest(path: Path, manifest: dict, out_exists: bool) -> None:
+    """Refuse to append to an output whose run cannot be shown to be this one."""
+    if not path.exists():
+        if out_exists:
+            raise ManifestMismatch(f"{path}: it does not exist, so the output cannot belong to this run")
+        return
+    recorded = json.loads(path.read_text(encoding="utf-8"))
+    differing = sorted(key for key in set(recorded) | set(manifest) if recorded.get(key) != manifest.get(key))
+    if differing:
+        raise ManifestMismatch(f"{path}: resume differs from the collected run in {', '.join(differing)}")
+
+
+def collect_case(
+    client,
+    case: dict,
+    *,
+    model: str,
+    group_size: int = 4,
+    temperature: float = 1.0,
+    max_tokens: int = 6144,
+    top_p: float = 1.0,
+) -> dict:
+    """A forced lookup call, then ``group_size`` completions sampled from the resulting history."""
+    prompt = case["messages"][0]["content"]
+    lookup_reply = _body(
+        client,
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "tools": [TOOL_SCHEMA],
+            "tool_choice": {"type": "function", "function": {"name": TOOL_NAME}},
+            "temperature": 0,
+            "max_tokens": 512,
+            "chat_template_kwargs": dict(THINKING_KWARGS),
+        },
+    )
+    message = _served_message(lookup_reply, case, "lookup")
+    tool_calls = message.get("tool_calls") or []
+    if not tool_calls:
+        raise NoLookupCall(f"case {case.get('id')}: the lookup turn made no tool call")
+    call = tool_calls[0]
+    answer = execute_tool_call(build_packet(case), (call.get("function") or {}).get("arguments") or "")
+    history = [
+        {"role": "user", "content": prompt},
+        {"role": "assistant", "content": message.get("content") or "", "tool_calls": tool_calls},
+        {"role": "tool", "tool_call_id": call.get("id"), "content": answer},
+    ]
+    completions, finish_reasons = [], []
+    for _ in range(group_size):
+        sampled = _body(
+            client,
+            {
+                "model": model,
+                "messages": history,
+                "tools": [TOOL_SCHEMA],
+                "tool_choice": "none",
+                "temperature": temperature,
+                "top_p": top_p,
+                "max_tokens": max_tokens,
+                "n": 1,
+                "chat_template_kwargs": dict(THINKING_KWARGS),
+            },
+        )
+        sampled_message = _served_message(sampled, case, "final")
+        completion = sampled_message.get("content") or ""
+        if "<think>" in completion:
+            raise RuntimeError(f"case {case.get('id')}: the final turn returned an inline <think> block")
+        completions.append(completion)
+        finish_reasons.append(sampled["choices"][0].get("finish_reason"))
+    return {
+        "case_id": case.get("id"),
+        "stratum": stratum(case),
+        "prompt": history,
+        "completions": completions,
+        "finish_reasons": finish_reasons,
+        "lookup_hit": bool(json.loads(answer).get("found")),
+        "model": model,
+        "chat_template_kwargs": dict(THINKING_KWARGS),
+    }
+
+
+def run(
+    cases_path,
+    out_path,
+    *,
+    base_url: str,
+    model: str,
+    n_cases: int,
+    seed: int,
+    group_size: int = 4,
+    api_key: str | None = None,
+    client=None,
+    temperature: float = 1.0,
+    top_p: float = 1.0,
+    max_tokens: int = 6144,
+    timeout: float = 3600.0,
+    revision: str = "",
+) -> dict:
+    """Collect the selected cases, resuming over an existing output; a failed case is recorded, not fatal.
+
+    The first run writes ``<out>.manifest.json`` with the selected cases and every setting, and a resume
+    refuses an output whose manifest differs from this run's.
+    """
+    selected = select_cases(read_jsonl(cases_path), n_cases, seed)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path = Path(f"{out_path}.manifest.json")
+    manifest = _manifest(
+        selected,
+        model=model,
+        revision=revision,
+        seed=seed,
+        n_cases=n_cases,
+        group_size=group_size,
+        temperature=temperature,
+        top_p=top_p,
+        max_tokens=max_tokens,
+        chat_template_kwargs=dict(THINKING_KWARGS),
+    )
+    _check_manifest(manifest_path, manifest, out_path.exists())
+    if not manifest_path.exists():
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    done = {row.get("case_id") for row in read_jsonl(out_path)} if out_path.exists() else set()
+    done_before = sum(1 for case in selected if case.get("id") in done)
+    errors_path = Path(f"{out_path}.errors.jsonl")
+    own_client = client is None
+    if own_client:
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+        client = httpx.Client(base_url=base_url, timeout=timeout, headers=headers)
+    written = failed = 0
+    errors = None
+    try:
+        with out_path.open("a", encoding="utf-8") as out:
+            for case in selected:
+                if case.get("id") in done:
+                    continue
+                try:
+                    result = collect_case(
+                        client,
+                        case,
+                        model=model,
+                        group_size=group_size,
+                        temperature=temperature,
+                        top_p=top_p,
+                        max_tokens=max_tokens,
+                    )
+                except Exception as exc:  # noqa: BLE001 - one bad case must not end the batch
+                    if errors is None:
+                        errors = errors_path.open("a", encoding="utf-8")
+                    errors.write(json.dumps({"case_id": case.get("id"), "error": str(exc)}, ensure_ascii=False) + "\n")
+                    errors.flush()
+                    failed += 1
+                    continue
+                out.write(json.dumps(result, ensure_ascii=False) + "\n")
+                out.flush()
+                written += 1
+    finally:
+        if errors is not None:
+            errors.close()
+        if own_client:
+            client.close()
+    return {"selected": len(selected), "done_before": done_before, "written": written, "failed": failed}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cases", required=True, help="candidate cases JSONL")
+    parser.add_argument("--out", required=True, help="rollouts JSONL, appended to")
+    parser.add_argument("--base-url", required=True, help="OpenAI-compatible root, for example http://host/v1")
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--n-cases", type=int, required=True)
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--group-size", type=int, default=4)
+    parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument("--top-p", type=float, default=1.0)
+    parser.add_argument("--max-tokens", type=int, default=6144)
+    parser.add_argument("--timeout", type=float, default=3600.0)
+    parser.add_argument("--revision", default="", help="served checkpoint revision recorded in the manifest")
+    parser.add_argument("--api-key-env", help="environment variable holding the bearer token")
+    args = parser.parse_args(argv)
+    api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+    client = httpx.Client(base_url=args.base_url, timeout=args.timeout, headers=headers)
+    try:
+        try:
+            result = run(
+                args.cases,
+                args.out,
+                base_url=args.base_url,
+                model=args.model,
+                n_cases=args.n_cases,
+                seed=args.seed,
+                group_size=args.group_size,
+                api_key=api_key,
+                client=client,
+                temperature=args.temperature,
+                top_p=args.top_p,
+                max_tokens=args.max_tokens,
+                timeout=args.timeout,
+                revision=args.revision,
+            )
+        except ManifestMismatch as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    finally:
+        client.close()
+    print(json.dumps(result))
+    if result["written"] + result["done_before"] == 0:
+        print(
+            f"error: no usable group in {args.out}: {result['selected']} selected, {result['failed']} failed",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

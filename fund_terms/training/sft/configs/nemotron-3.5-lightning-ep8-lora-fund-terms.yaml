@@ -1,0 +1,115 @@
+# NVIDIA Nemotron 3.5 Lightning (nemotron_h, 31.6B parameters, 29.4B of them routed experts, text only) — EP=8 LoRA
+# SFT on the Fund Terms Review cases, one 8-GPU node.
+# Adapted from examples/sft/nemotron_h/nemotron-3.5-lightning-ep8-lora.yaml; every line that differs from that recipe
+# is marked "Fund Terms:" with the reason. The cases are whole fund documents with their rules text (a few thousand to
+# ~66k tokens each), so the sequence length and the eval/save cadence are the two settings that had to move.
+# See agent-docs/models/nemotron-h.md.
+# Launch: torchrun --nproc_per_node=8 scripts/training/sft.py <this config>
+
+# --- Model ---
+model_name_or_path: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+# Fund Terms: the load is pinned to the commit this recipe was written against, so a moved Hub `main` cannot change
+# the weights, the config or the chat template under a run (halo/entrypoints/model_setup.py). Same commit the eval pins.
+model_revision: a9904d24bcc1d289a1950fa9d2b978c47cf903b9
+# The router's own e_score_correction_bias, a buffer the adapters leave alone: the export carries what it learned.
+moe_balancing: bias_update
+
+# --- Dataset ---
+# Fund Terms: the prepared Fund Terms Review split (fund_terms/training/sft/prepare_data.py), on the Modal volume at
+# /data. Halo reads a local `dataset` entry as a `save_to_disk` tree (halo/data/sources/loading.py), and a local source
+# with no `test` split evaluates on its `validation` split (EVAL_SPLIT_NAMES in halo/data/sources/paths.py):
+# prepare_data.py saves the kept `train.jsonl`/`validation.jsonl` as a DatasetDict under `hf_dataset/` with those two
+# split names, so validation is the eval split. The recipe's HuggingFaceH4/ultrachat_200k entry is replaced by it.
+dataset:
+- /data/sft_prepared/hf_dataset
+conversation_field: messages
+# Fund Terms: the recipe's `test_size: 0.01` is dropped. It would re-split train+test from scratch, and the prepared
+# split's held-out rows are the ones the eval scores, frozen by fund family (fund_terms/dataset/TRAINING_DATASET.md).
+
+# Fund Terms: the run is seeded explicitly so the memory test and the one epoch draw the same packing and shuffling.
+seed: 42
+
+# --- Parallelism & MoE precision ---
+expert_parallel_size: 8               # 128 routed experts -> 16/rank; one dispatch group on 8 GPUs
+# Fund Terms: a precaution against the DeepEP combine deadlock documented for elastic EP8 at about 64k tokens/rank
+# (agent-docs/infrastructure/deepep.md#transport-backend): these cases run to ~126k tokens, and the trial may sit in
+# that range. 'legacy' is the CUDA-IPC buffer, numerically identical and intranode-only, which is all one node needs.
+# Unverified on Nemotron/H200 (and slower per the gpt-oss numbers); drop it back to 'auto' once memtest shows the
+# elastic buffer holds at the chosen width.
+ep_buffer_backend: legacy
+fp32_grad_reduce: true                # tighter gradient reduction; LoRA-cheap (adapter grads only)
+
+# --- LoRA — attention and Mamba via PEFT; up_proj/down_proj peel to native EP expert-LoRA ---
+use_peft: true
+lora_r: 32                            # a multiple of 8: the grouped kernel's stride
+lora_alpha: 64                        # scaling = alpha/r = 2
+lora_target_modules:
+# Attention (6/52 layers)
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+# Mamba (23/52 layers). conv1d stays out: the mixer reads its weight directly, and an adapter on it is refused.
+- in_proj
+- out_proj
+# Routed experts (128 x 23 layers): peeled by split_expert_lora_targets to grouped adapters inside the EP layers. The
+# shared expert (inside the EP layer, no LoRA route) and the router stay frozen.
+- up_proj
+- down_proj
+merge_expert_lora_on_save: true       # fold both halves into the base at every save -> a servable checkpoint
+                                      #   (~59 GiB each); without it the adapter stays mixed, and
+                                      #   merge_peft_adapters.py refuses the whole adapter before
+                                      #   writing any output (the hub stores the experts under
+                                      #   backbone.*)
+
+# --- Attention & sequence ---
+# Packed rows keep their documents apart: the Mamba scan and conv read seq_idx, attention cu_seq_lens.
+packing: true
+max_length: 16384  # PLACEHOLDER: set to the longest kept case after the memory test (see README); recipe value is too short for our ~48k-token cases
+
+# --- Training schedule ---
+per_device_train_batch_size: 1        # batch>1 flattens into one wider row; scale with GA
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8        # 1 x 8 x 8 GPUs = a 64-sequence effective batch
+num_train_epochs: 1.0
+# Fund Terms: 8,917 training cases / 64 per step = ~139 optimizer steps for the epoch. Everything below is sized for
+# that: five evaluations and two rotating saves, instead of the recipe's 300-step cadence on a 200k-row corpus.
+
+# --- Optimizer & LR schedule ---
+learning_rate: 1.0e-04                # the generic LoRA SFT start (agent-docs/optimization/peft.md)
+lr_scheduler_type: cosine
+warmup_steps: 32
+
+# --- Checkpointing & evaluation ---
+# Fund Terms: eval_steps 25 -> an evaluation at steps 25/50/75/100/125 and at the end. save_steps equals eval_steps, so
+# every evaluation's weights are saved; with the recipe's save_steps 50 the best loss (step 25 or 75) had no checkpoint
+# to export. save_total_limit 6 is those five saves plus the final one: a merged expert-LoRA save is ~59 GiB
+# (merge_expert_lora_on_save below), so the whole run is ~350 GiB on the volume, and no rotation can drop the checkpoint
+# that holds the best eval_loss before the run ends and selects it. Nothing inside the trainer selects it, either: Halo
+# refuses load_best_model_at_end for a merged EP LoRA checkpoint (halo/trainers/construction/trainer_rules.py), so the
+# selection reads trainer_state.json after the run (modal_app.py, select_best_checkpoint) and the losing directories can
+# be deleted once the export is copied out.
+eval_strategy: steps
+eval_steps: 25
+save_steps: 25
+save_total_limit: 6
+# Fund Terms: kept true. A weights-only checkpoint is a warm restart in Halo (weights, LR schedule and step restored,
+# Adam moments reinitialized), which is all a 139-step LoRA run needs; exact resume needs false plus per-rank optimizer
+# shards, which a merged expert-LoRA save (~59 GiB) does not make cheaper. agent-docs/reference/checkpoints.md.
+save_only_model: true
+# Fund Terms: the Modal volume, not the checkout: the merged checkpoints are ~59 GiB each.
+output_dir: /checkpoints/ft-nemotron-sft
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: wandb                      # Fund Terms: WANDB_API_KEY comes from the Modal secret, as in the pilot
+remove_unused_columns: false
+dataloader_num_workers: 2
+
+# --- Tokens & chat template ---
+# The tokenizer pads with its eos, <|im_end|>; <unk> is the pad id the release's config records, so an export keeps it.
+pad_token: <unk>
+# The hub template renders every assistant turn with no reasoning as <think></think> plus its text, and the empty block
+# trains as part of the completion.
+assistant_message_template: "<|im_start|>assistant\n"
