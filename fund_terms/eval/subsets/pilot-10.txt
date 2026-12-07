@@ -1,4 +1,5 @@
 # HF Jobs pilot: 5 BR + 5 US from test-stratified-v1, including the longest BR (~148k tokens) and US (~122k) cases
+# dataset_sha256: 6d6c45cd879c36adba20802db191530c1448dbce3567fedb0357e10a408bc216
 f24399c580036db039ef3e8ce7d3eab1e44745c9cc06a17af57a6934fd7d7d4d-10
 2c3b12477e8eca896c5198bae60beccc061feb26a58c8362e17c3f7f755e0239-7
 bf574387b5c65926a5e60ef0fa54408f5f57122b4cf6ae4d0506c1e492046224-0

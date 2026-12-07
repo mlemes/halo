@@ -403,7 +403,14 @@ def optional_stages(out, ec, specs, names, cases, eval_path):
 
 
 def main():
+    if len(sys.argv)>1 and sys.argv[1]=="reproduce":
+        # End-to-end scoring on this machine: start a local model server, run, report (fteval/reproduce.py).
+        from . import reproduce
+        try: return reproduce.main(sys.argv[2:])
+        except (ValueError, OSError, RuntimeError) as e:
+            print(str(e).splitlines()[0],file=sys.stderr); return 2
     parser=argparse.ArgumentParser(prog="fteval"); sub=parser.add_subparsers(dest="command",required=True)
+    sub.add_parser("reproduce",help="score one model version end to end on this machine (see fteval/reproduce.py)",add_help=False)
     p=sub.add_parser("run"); p.add_argument("--config",required=True); p.add_argument("--models-file",required=True); p.add_argument("--models",required=True); p.add_argument("--out",required=True)
     p=sub.add_parser("report"); p.add_argument("run_dir")
     p=sub.add_parser("serve"); p.add_argument("--models-file",required=True); p.add_argument("--model",required=True)

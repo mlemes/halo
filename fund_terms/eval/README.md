@@ -6,7 +6,7 @@ The partner services follow the [candidate plan](../SUBMISSION.md):
 
 | Partner | Role in the evaluation |
 |---|---|
-| Modal | Serves each model version with vLLM's OpenAI-compatible server (`fteval/modal_app.py`) |
+| Modal | Optional: serves a model version with vLLM's OpenAI-compatible server (`fteval/modal_app.py`) |
 | OpenRouter + Baseten | LLM judge for edit and question acceptability (score card rows T8 and T9): DeepSeek V4.1 Flash through OpenRouter, routed only to Baseten so the Baseten key added under OpenRouter BYOK pays from Baseten Model API credits |
 | White Circle | Policy scoring of each answer through `whitehalo run score-offline-grpo` (score card row G3) |
 
@@ -21,6 +21,41 @@ cd candidates/ft-hf-fund-terms-review-br/eval
 python3 -m pip install -e .
 python3 fixtures/make_fixtures.py /mnt/hdd1/fund-casegen/dataset/test.jsonl   # local fixtures, not in git
 ```
+
+## Reproduce: one command per model version
+
+This is the command the organizers run. On a machine with one Hopper or Blackwell GPU, inside the public Halo vLLM image (`public.ecr.aws/whitecircle/halo:vllm-0.32.0`, which has vLLM, PyYAML, httpx and huggingface_hub):
+
+```sh
+cd fund_terms/eval
+python3 -m fteval reproduce --name base --out runs/official
+python3 -m fteval reproduce --name sft --adapter-repo <org>/<adapter> --adapter-revision <commit> --out runs/official
+```
+
+Each call:
+
+1. downloads the test split from the Hub at a pinned revision and checks its SHA-256 against the header of `subsets/test-stratified-v1.txt`;
+2. downloads the adapter, if any;
+3. starts `vllm serve` with the model card's recipe (pinned base revision, 262,144-token context, `nemotron_v3` reasoning parser, prefix caching, LoRA when an adapter is given);
+4. runs the 1,483-case subset with seeds 0, 1 and 2 (temperature 0.6, top-p 0.95, up to 16,384 answer tokens);
+5. writes `report.md` and `report.json`, then stops the server.
+
+The second call reuses the base answers already in `runs/official`, so the report shows both versions and their paired comparison. Useful options: `--seeds`, `--cases all` (every case in `--dataset`), `--dataset` (local path or `hf://datasets/REPO@REVISION/PATH`), `--extra-vllm-args '--tensor-parallel-size 2'`, `--base-url` (score an already running server), `--server-cmd` (replace the vLLM command; `{port}` is substituted) and `--dry-run`.
+
+Tested locally on 2026-12-06 with `--server-cmd` running Nemotron 3 Nano 4B on llama.cpp (RTX 3070): Hub download and SHA check, server start and stop, 2 cases × 2 seeds, then a second version merged into the same run with its paired comparison. Lightning on vLLM has not run yet (needs a Hopper GPU).
+
+**On Hugging Face Jobs:** `hfjobs/run_eval_job.py` uploads the code and case lists and runs the same `fteval reproduce` in one GPU job on the Halo vLLM image (`--both` scores base and adapter in one job). See the docstring.
+
+## Fresh items
+
+The case generator is `dataset/casegen-pipeline/` (see its README). To make new test items of the same kind:
+
+1. Add the new filings (Markdown plus metadata) to the generator's `inputs/release/` and run `python3 -m casegen.splits`. Filings with review dates in the out-of-time window go to `test_oot`.
+2. `python3 -m casegen.run_generation --split test_oot --only new_filings.txt` (needs `OPENROUTER_API_KEY`; the original run cost about $0.034 per filing). `--dry-run` writes the requests without calling the API.
+3. `python3 -m casegen.validate`, then `python3 -m casegen.assemble`. This writes `out/dataset/test.jsonl` with the same reviewer prompt and answer format.
+4. Score it: `python3 -m fteval reproduce --name base --dataset out/dataset/test.jsonl --cases all --out runs/fresh`, then the same with the adapter.
+
+Tested locally: the generator's dry run for 2 test filings (requests written, no API calls), and `--cases all` in the test suite.
 
 ## 1. Add a model version
 

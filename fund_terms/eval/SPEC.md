@@ -138,3 +138,8 @@ Compute every metric for `all` and for these slices: `country:BR`, `country:US`,
 ## 10. modal_app.py
 
 A Modal app `fteval-serve` that serves one model version with vLLM's OpenAI-compatible server. It reads `FTEVAL_MODEL`, `FTEVAL_REVISION`, `FTEVAL_ADAPTER`, `FTEVAL_ADAPTER_REVISION`, `FTEVAL_SERVED_NAME`, `FTEVAL_GPU` (default `H100:1`) and `FTEVAL_MAX_MODEL_LEN` (default `262144`). It uses the Modal Secret `huggingface` and a Volume for the HF cache. It uses `--trust-remote-code` and adds `--enable-lora --lora-modules NAME=PATH` when an adapter is set. `fteval serve` prints the exact `FTEVAL_*=... modal deploy fteval/modal_app.py` command for the named model, and the endpoint URL pattern to paste into models.yaml. Tests never import this file.
+
+## Reproduce
+
+`fteval reproduce` (fteval/reproduce.py) scores one model version end to end on the local machine: resolve the dataset (local path or `hf://datasets/REPO@REVISION/PATH`), check its SHA-256 against the `dataset_sha256` header of the case-ID file unless `--cases all`, download a LoRA adapter (`--adapter-repo` with a required `--adapter-revision`, or `--adapter-path`), start a model server (default `vllm serve` with the model card's flags, `--enable-lora --max-lora-rank r --lora-modules NAME=PATH` for an adapter; `--server-cmd` replaces it; `--base-url` skips it), wait for `GET /v1/models`, write `config/eval.yaml` and merge the version into `config/models.yaml`, call `run`, and stop the server's process group. A tuned version must not be named `base`. Exit 2 on a dataset mismatch or configuration error.
+
