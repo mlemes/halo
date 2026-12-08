@@ -193,6 +193,13 @@ VOLUMES = {
 }
 # HF_TOKEN loads the pinned model and writes the Trackio dashboard (report_to: trackio in the config).
 SECRETS = [modal.Secret.from_name("huggingface")]
+# The first memtest at 131,072 (2026-12-08, attempt 20261208T023828Z-246e6863) ran out of memory in the backward
+# recompute of a Mamba layer's fp32 chunk scan, with 5-14 GiB per GPU reserved but unallocated. Halo's docs set
+# expandable segments on an EP run only to fit (agent-docs/reference/configuration-reference.md, about 1.5% slower).
+TORCHRUN_ENV = {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
+# The evaluation split is a fixed 300-case subset of the fitting validation rows (per-country shares), chosen on
+# 2026-12-08 to cut evaluation cost about 78% at the same eval_steps; `--eval-cases 0` keeps every validation row.
+EVAL_CASES = 300
 
 # Pinned to the training image's own versions (uv.lock: datasets 587, tokenizers 2967, transformers 3090,
 # huggingface-hub 1313, jinja2 1360): token counts and the written Arrow tree are compared against what the GPU
@@ -474,6 +481,13 @@ def prepared_dataset_info(max_length: int, exact: bool = False, prepared_dir: Pa
     }
 
 
+def _eval_subset_summary(report: dict) -> dict | None:
+    subset = report.get("eval_subset")
+    if not isinstance(subset, dict):
+        return None
+    return {key: subset.get(key) for key in ("requested", "cases", "of_fitting", "by_country")}
+
+
 def _write_config(path: Path, config: dict) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
@@ -545,13 +559,14 @@ def _run_torchrun(config: Path, log_path: Path | None = None) -> int:
     if not Path(SFT_SCRIPT).is_file():
         raise FileNotFoundError(f"{SFT_SCRIPT} not found in the image; set HALO_DIR.")
     command = ["torchrun", "--nproc_per_node=8", SFT_SCRIPT, str(config)]
-    print("running:", " ".join(command), flush=True)
+    env = {**os.environ, **TORCHRUN_ENV}
+    print("running:", " ".join(f"{key}={value}" for key, value in TORCHRUN_ENV.items()), " ".join(command), flush=True)
     if log_path is None:
-        subprocess.run(command, check=True)
+        subprocess.run(command, check=True, env=env)
         return 0
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w", encoding="utf-8") as log, subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env
     ) as process:
         for line in process.stdout:
             sys.stdout.write(line)
@@ -922,7 +937,7 @@ def sequence_width_check(report: dict, max_length: int, per_device_batch_size: i
     volumes={"/data": data, "/root/.cache/huggingface": cache_volume},
     secrets=SECRETS,
 )
-def size_dataset(max_length: int = 131072, limit: int = 0) -> dict:
+def size_dataset(max_length: int = 131072, limit: int = 0, eval_cases: int = 0) -> dict:
     """Tokenize the training split on CPU, report its length distribution and write the training data.
 
     The stage writes the kept ``train.jsonl``/``validation.jsonl``, the length report and the
@@ -947,6 +962,8 @@ def size_dataset(max_length: int = 131072, limit: int = 0) -> dict:
     ]
     if limit:
         argv += ["--limit", str(limit)]
+    if eval_cases:
+        argv += ["--eval-cases", str(eval_cases)]
     returncode = prepare_data.main(argv)
     if returncode:
         raise RuntimeError(f"prepare_data exited with {returncode}")
@@ -1118,6 +1135,8 @@ def _train_locked(max_length, run_name, resume, info, prepared, run_root, attemp
         "output_dir": str(run_dir),
         "run_root": str(run_root),
         "resume_from_checkpoint": resume,
+        # The validation rows Halo evaluates on: the fixed subset's size and per-country counts, or null for all.
+        "eval_subset": _eval_subset_summary(info.get("report") or {}),
         # Which attempt and step this one forked from: the best-checkpoint search follows these back, nothing else.
         "resume_source": source,
         "image": HALO_IMAGE,
@@ -1153,10 +1172,11 @@ def _train_locked(max_length, run_name, resume, info, prepared, run_root, attemp
 
 
 @app.local_entrypoint()
-def main(stage: str, max_length: int = 0, run_name: str = "", limit: int = 0, resume: str = "") -> None:
+def main(stage: str, max_length: int = 0, run_name: str = "", limit: int = 0, resume: str = "",
+         eval_cases: int = EVAL_CASES) -> None:
     """Dispatch one stage from the local terminal."""
     if stage == "size":
-        result = size_dataset.remote(max_length=max_length or 131072, limit=limit)
+        result = size_dataset.remote(max_length=max_length or 131072, limit=limit, eval_cases=eval_cases)
     elif stage == "memtest":
         if max_length <= 0:
             raise SystemExit("--max-length is required for the memtest stage")

@@ -586,3 +586,54 @@ def test_prepare_refuses_a_dangling_symlink_output_that_would_create_a_protected
     with pytest.raises(ValueError, match="source file|another directory"):
         prepare_data.prepare(source, out, FakeTokenizer(), 5)
     assert not (source / "test.jsonl").exists()
+
+
+def _validation_rows(n_br, n_us, words=5):
+    return [case(f"br-{i}", words, "BR") for i in range(n_br)] + [case(f"us-{i}", words, "US") for i in range(n_us)]
+
+
+def test_eval_subset_keeps_country_shares_and_is_fixed(tmp_path):
+    source = tmp_path / "src"
+    write_split(source, "train", [case("t-0", 5)])
+    rows = _validation_rows(62, 38)
+    write_split(source, "validation", rows)
+    first = prepare_data.prepare(source, tmp_path / "a", FakeTokenizer(), 100, eval_cases=10)
+    # Same rows in another file order pick the same ids.
+    write_split(source, "validation", list(reversed(rows)))
+    second = prepare_data.prepare(source, tmp_path / "b", FakeTokenizer(), 100, eval_cases=10)
+    assert first["eval_subset"]["by_country"] == {"BR": 6, "US": 4}
+    assert first["eval_subset"]["ids"] == second["eval_subset"]["ids"]
+    assert first["kept"]["validation"] == 10 and first["eval_subset"]["of_fitting"] == 100
+    written = [json.loads(line)["id"] for line in (tmp_path / "a" / "validation.jsonl").read_text().splitlines()]
+    assert sorted(written) == first["eval_subset"]["ids"]
+    assert first["kept"]["train"] == 1
+
+
+def test_eval_subset_chooses_only_rows_that_fit_and_changes_the_preparation_id(tmp_path):
+    source = tmp_path / "src"
+    write_split(source, "train", [case("t-0", 5)])
+    rows = _validation_rows(8, 4) + [case("br-long", 500, "BR")]
+    write_split(source, "validation", rows)
+    subset = prepare_data.prepare(source, tmp_path / "a", FakeTokenizer(), 100, eval_cases=6)
+    full = prepare_data.prepare(source, tmp_path / "b", FakeTokenizer(), 100)
+    assert "br-long" not in subset["eval_subset"]["ids"]
+    assert subset["dropped"]["validation"][0]["id"] == "br-long"
+    assert subset["eval_subset"]["by_country"] == {"BR": 4, "US": 2}
+    assert "eval_subset" not in full and full["kept"]["validation"] == 12
+    assert subset["preparation_id"] != full["preparation_id"]
+
+
+def test_eval_subset_larger_than_the_split_keeps_every_row(tmp_path):
+    source = tmp_path / "src"
+    write_split(source, "train", [case("t-0", 5)])
+    write_split(source, "validation", _validation_rows(3, 2))
+    report = prepare_data.prepare(source, tmp_path / "a", FakeTokenizer(), 100, eval_cases=300)
+    assert report["kept"]["validation"] == 5 and report["eval_subset"]["cases"] == 5
+
+
+def test_eval_subset_refuses_a_negative_size(tmp_path):
+    source = tmp_path / "src"
+    write_split(source, "train", [case("t-0", 5)])
+    write_split(source, "validation", _validation_rows(3, 2))
+    with pytest.raises(ValueError, match="eval_cases"):
+        prepare_data.prepare(source, tmp_path / "a", FakeTokenizer(), 100, eval_cases=-1)

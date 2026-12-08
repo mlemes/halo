@@ -207,15 +207,52 @@ def resolve_source(source, revision=None) -> pathlib.Path:
 SAVED_DATASET_DIR = "hf_dataset"
 
 
-def _write_kept(source: pathlib.Path, destination: pathlib.Path, lengths: list[int], max_length: int) -> None:
-    """Second pass: copy the rows whose measured length fits, in file order, with every field and no whitespace
-    escaping."""
+def _write_kept(source: pathlib.Path, destination: pathlib.Path, lengths: list[int], max_length: int,
+                selected: set[int] | None = None) -> None:
+    """Second pass: copy the rows whose measured length fits (and, with ``selected``, whose index is in it), in file
+    order, with every field and no whitespace escaping."""
     with open(destination, "w", encoding="utf-8") as handle:
         for index, (_, row) in enumerate(_iter_jsonl(source)):
             if index >= len(lengths):
                 break
-            if lengths[index] <= max_length:
+            if lengths[index] <= max_length and (selected is None or index in selected):
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def _case_key(case_id) -> str:
+    return hashlib.sha256(str(case_id).encode("utf-8")).hexdigest()
+
+
+def select_eval_subset(rows: list[dict], cases: int) -> tuple[set[int], dict[str, int]]:
+    """A fixed validation subset of ``cases`` rows from ``rows`` (``{"index", "id", "country"}``, the rows that fit).
+
+    Each country keeps its share of the rows (largest remainder, ties by country name), and within a country the rows
+    with the smallest SHA-256 of their id are taken. The choice depends only on the ids and countries, not on file
+    order or a random seed, so every preparation of the same rows picks the same subset. Returns the chosen indices
+    and the count per country.
+    """
+    if cases <= 0 or cases >= len(rows):
+        return {row["index"] for row in rows}, _count_by_country(rows)
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        groups.setdefault(str(row.get("country")), []).append(row)
+    exact = {country: cases * len(members) / len(rows) for country, members in groups.items()}
+    quota = {country: int(share) for country, share in exact.items()}
+    by_remainder = sorted(groups, key=lambda country: (-(exact[country] - quota[country]), country))
+    for country in by_remainder[: cases - sum(quota.values())]:
+        quota[country] += 1
+    chosen: set[int] = set()
+    for country, members in groups.items():
+        members = sorted(members, key=lambda row: (_case_key(row["id"]), row["index"]))
+        chosen.update(row["index"] for row in members[: quota[country]])
+    return chosen, {country: quota[country] for country in sorted(groups)}
+
+
+def _count_by_country(rows: list[dict]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[str(row.get("country"))] = counts.get(str(row.get("country")), 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def _save_dataset_dict(out_dir: pathlib.Path) -> None:
@@ -237,14 +274,17 @@ def _save_dataset_dict(out_dir: pathlib.Path) -> None:
 
 
 def _preparation_id(split_sha256: dict[str, str], max_length: int, tokenizer_name: str,
-                    tokenizer_revision, source_revision) -> str:
-    """One id over everything that decides the prepared rows: their bytes, the limit, the tokenizer and the source."""
+                    tokenizer_revision, source_revision, eval_cases: int = 0) -> str:
+    """One id over everything that decides the prepared rows: their bytes, the limit, the tokenizer, the source and
+    the evaluation subset size (only when one is set, so a full-validation preparation keeps its earlier id)."""
     payload = {
         "max_length": max_length,
         "source_revision": source_revision,
         "split_sha256": dict(sorted(split_sha256.items())),
         "tokenizer": {"name": tokenizer_name, "revision": tokenizer_revision},
     }
+    if eval_cases:
+        payload["eval_cases"] = eval_cases
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -281,7 +321,7 @@ def _hash_tree(root: pathlib.Path) -> dict[str, str]:
 
 
 def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=None, limit=None,
-            save_to_disk: bool = False, tokenizer_revision=None) -> dict:
+            save_to_disk: bool = False, tokenizer_revision=None, eval_cases: int = 0) -> dict:
     """Measure every case, drop the ones above `max_length`, write the kept rows and the JSON report.
 
     Two passes over each file and one tokenization per case: the first pass stores only the length of each row (in
@@ -320,17 +360,21 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
                          "or write to another --out")
     _check_report_path(report_path, directory, out_dir)
 
+    if eval_cases < 0:
+        raise ValueError(f"eval_cases must be 0 (every validation row) or positive, got {eval_cases}")
     measured: list[dict] = []
     longest_kept = 0
     kept: dict[str, int] = {}
     dropped: dict[str, list[dict]] = {}
+    eval_subset = None
     for split in SPLITS:
         path = directory / f"{split}.jsonl"
         if not path.is_file():
             raise FileNotFoundError(f"{path} is missing: the SFT split needs train.jsonl and validation.jsonl")
         lengths: list[int] = []
         drops: list[dict] = []
-        for _, row in _iter_jsonl(path):
+        fitting: list[dict] = []
+        for index, (_, row) in enumerate(_iter_jsonl(path)):
             if limit is not None and len(lengths) >= limit:
                 break
             tokens = count_tokens(tokenizer, row["messages"])
@@ -341,20 +385,35 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
             if tokens > max_length:
                 drops.append({"id": row.get("id"), "country": row.get("country"), "tokens": tokens})
             else:
-                longest_kept = max(longest_kept, tokens)
-        kept[split] = len(lengths) - len(drops)
+                fitting.append({"index": index, "id": row.get("id"), "country": row.get("country"), "tokens": tokens})
+        selected = None
+        if split == "validation" and eval_cases:
+            selected, per_country = select_eval_subset(fitting, eval_cases)
+            eval_subset = {
+                "requested": eval_cases,
+                "cases": len(selected),
+                "of_fitting": len(fitting),
+                "by_country": per_country,
+                "rule": "per-country share of the fitting rows (largest remainder); within a country the smallest "
+                        "sha256(id)",
+                "ids": sorted(str(row["id"]) for row in fitting if row["index"] in selected),
+            }
+        written = [row for row in fitting if selected is None or row["index"] in selected]
+        longest_kept = max([longest_kept, *(row["tokens"] for row in written)])
+        kept[split] = len(written)
         dropped[split] = drops
         if kept[split] == 0:
             raise ValueError(
                 f"{path}: none of its {len(lengths)} measured {split} rows is at most max_length={max_length}; "
                 f"raise max_length and measure again"
             )
-        _write_kept(path, out_dir / f"{split}.jsonl", lengths, max_length)
+        _write_kept(path, out_dir / f"{split}.jsonl", lengths, max_length, selected)
 
     split_sha256 = {split: _sha256(out_dir / f"{split}.jsonl") for split in SPLITS}
     tokenizer_name = str(getattr(tokenizer, "name_or_path", "fake"))
     source_revision = (revision or HF_REVISION) if from_hub else None
-    preparation_id = _preparation_id(split_sha256, max_length, tokenizer_name, tokenizer_revision, source_revision)
+    preparation_id = _preparation_id(split_sha256, max_length, tokenizer_name, tokenizer_revision, source_revision,
+                                     eval_cases)
 
     arrow_sha256 = None
     if save_to_disk:
@@ -382,6 +441,9 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
         "hf_dataset_sha256": arrow_sha256 if save_to_disk else None,
         "source_revision": source_revision or "local",
     }
+    if eval_subset is not None:
+        # `kept["validation"]` counts the subset; the rows that fit but were left out are not in `dropped`.
+        report["eval_subset"] = eval_subset
     if limit is not None:
         report["limit"] = limit
     report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -414,6 +476,9 @@ def _print_summary(report: dict, out_dir) -> None:
                 f"p50={_shown(stats['p50'])} p99={_shown(stats['p99'])}"
             )
         print(f"  {split}: kept {report['kept'][split]}, dropped {len(report['dropped'][split])}")
+    if "eval_subset" in report:
+        subset = report["eval_subset"]
+        print(f"  validation subset: {subset['cases']} of {subset['of_fitting']} fitting rows {subset['by_country']}")
     print(f"wrote {out_dir} and the length report")
 
 
@@ -440,6 +505,13 @@ def main(argv=None, tokenizer=None) -> int:
     parser.add_argument("--hf-revision", default=HF_REVISION, help="Hub revision of the dataset, for --source hf.")
     parser.add_argument("--limit", type=int, default=None, help="Measure only the first N rows of each split.")
     parser.add_argument(
+        "--eval-cases",
+        type=int,
+        default=0,
+        help="Keep a fixed subset of this many validation rows (per-country shares, smallest sha256(id) first); "
+        "0 keeps every validation row that fits.",
+    )
+    parser.add_argument(
         "--no-save-to-disk",
         action="store_true",
         help="Write only the kept JSONL files, not the DatasetDict under <out>/hf_dataset.",
@@ -457,6 +529,7 @@ def main(argv=None, tokenizer=None) -> int:
         limit=args.limit,
         save_to_disk=not args.no_save_to_disk,
         tokenizer_revision=args.tokenizer_revision,
+        eval_cases=args.eval_cases,
     )
     _print_summary(report, args.out)
     return 0
