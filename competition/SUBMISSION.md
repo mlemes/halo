@@ -43,3 +43,4 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
 - Rules read and accepted by: @mlemes, 2026-12-07
+- Rules read and accepted by: @yankaled, 2026-12-08
