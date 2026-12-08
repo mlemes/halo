@@ -125,7 +125,8 @@ Cache-friendly order, for both the generator and the reviewer:
 
 The reviewer prompt is the Portuguese template for BR and an English
 translation with the same rules for US. `out/requests/*.json` are the exact
-HTTP bodies: `{model, provider:{only:["OpenAI"], allow_fallbacks:false},
+HTTP bodies (`--model`/`--provider` override the first two fields, see "Other
+hosts"): `{model, provider:{only:["OpenAI"], allow_fallbacks:false},
 response_format:{type:"json_object"}, max_tokens:20000, messages}`.
 
 `generator_model`: train `openai/gpt-6-luna`, validation/test_oot
@@ -151,6 +152,37 @@ python3 -m casegen.run_generation --retry-rejected
 - Appends one row per call to `out/usage.jsonl` and prints calls, prompt/cached/
   completion tokens and estimated USD: luna $0.10/$0.01/$0.50 per M, terra
   $1.00/$0.05/$5.00 per M (input/cached/output).
+
+### Other hosts
+
+`--model` sends every selected filing to another model and `--provider` routes
+the request to one OpenRouter provider, both included in the request body and in
+the receipt:
+
+```bash
+export OPENROUTER_API_KEY=...          # still the OpenRouter key
+python3 -m casegen.run_generation --split test_oot --only new_filings.txt \
+  --model <openrouter-model-id> --provider baseten
+```
+
+For fresh test items on Baseten Model API credits (OpenRouter BYOK with the
+Baseten key), pick an open model that Baseten serves on OpenRouter and that is
+not the `fteval` judge (DeepSeek V4.1 Flash), so the judge never grades answers
+against references it wrote. Fresh items from a third model family also never
+share a generator with the training split (GPT-6 Luna).
+
+- The body becomes `{model: <ID>, provider: {only: [<slug>], allow_fallbacks:
+  false}, ...}`; prompt, cache key, `response_format` and `max_tokens` stay as
+  they are. Without the flags nothing changes: the split row's
+  `generator_model` and `provider: {only: ["OpenAI"], allow_fallbacks: false}`.
+- `--model` needs `--provider`: without it OpenRouter would route a non-OpenAI
+  model to OpenAI and fail, so the run stops before writing anything.
+  `--provider` alone only changes routing.
+- `--dry-run` writes the routed bodies to `out/requests/*.json`, and every
+  receipt records `model` and the `provider` dict it was sent with.
+- The key is always `OPENROUTER_API_KEY`; a Baseten BYOK key registered in the
+  OpenRouter account pays for the calls, and `out/usage.jsonl` reports the model
+  ID with cost 0 for models missing from `common.PRICES`.
 
 ### `validate`
 

@@ -117,7 +117,7 @@ Changes from the plan, made during the pilot and the first calls:
 
   - **Checks passed:** no family overlap between splits, no mention of 240/26 or 247/26 in train or validation, and the format is valid.
   - **Cost:** about $57 in logged calls (the batch calls had no cache hits). Earlier tallies missed calls cut off when runs were stopped, so the OpenAI dashboard is the authoritative figure.
-  - **Files:** `/mnt/hdd1/fund-casegen/dataset/`, about 2.9 GB. Published to the private Hugging Face dataset `gambitech/whitecircle-halo-finance-2026` at revision `7124749721ec586f3cd35d0381e58abe4e3e64ac`, under `fund-terms-review/sft-2026-12-06/`, configuration `fund-terms-sft`.
+  - **Files:** `/mnt/hdd1/fund-casegen/dataset/`, about 2.9 GB. Published to the private Hugging Face dataset `gambitech/whitecircle-halo-finance-2026` at revision `7124749721ec586f3cd35d0381e58abe4e3e64ac`, under `fund-terms-review/sft-2026-12-06/`, configuration `fund-terms-sft`. Revision `4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b` re-uploads the same cases with the answer schema in the reviewer prompt; SFT training and evaluation both read it.
 - **Pilot.** 20 filings: 16 accepted after these fixes. The run is billed to the user's OpenAI key: OpenRouter reported `is_byok: true` and $0.
 
 ## Labels, cost and time

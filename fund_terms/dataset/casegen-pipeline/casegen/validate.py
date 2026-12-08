@@ -425,7 +425,7 @@ def run() -> dict:
         content = _content(receipt)
         if content is None:
             error = "request failed or response was not valid chat JSON"
-            rejected.append({"source_sha256": sha, "split": row["split"], "model": row["generator_model"], "errors": [error]})
+            rejected.append({"source_sha256": sha, "split": row["split"], "model": (receipt or {}).get("model") or row["generator_model"], "errors": [error]})
             results.append(
                 {"source_sha256": sha, "split": row["split"], "ruleset_id": row["ruleset_id"],
                  "accepted": False, "errors": [error], "stats": {}}
@@ -437,7 +437,7 @@ def run() -> dict:
             payload = json.loads(content)
         except json.JSONDecodeError as error:
             failure = f"response content is not JSON: {error}"
-            rejected.append({"source_sha256": sha, "split": row["split"], "model": row["generator_model"], "errors": [failure]})
+            rejected.append({"source_sha256": sha, "split": row["split"], "model": (receipt or {}).get("model") or row["generator_model"], "errors": [failure]})
             results.append(
                 {"source_sha256": sha, "split": row["split"], "ruleset_id": row["ruleset_id"],
                  "accepted": False, "errors": [failure], "stats": {}}
@@ -477,7 +477,7 @@ def run() -> dict:
                 {
                     "source_sha256": sha,
                     "split": row["split"],
-                    "model": row["generator_model"],
+                    "model": (receipt or {}).get("model") or row["generator_model"],
                     "errors": outcome["errors"],
                 }
             )

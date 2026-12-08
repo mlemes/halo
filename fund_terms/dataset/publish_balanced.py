@@ -5,7 +5,7 @@ from collections import Counter
 from urllib.parse import urlsplit, unquote
 from pathlib import Path
 
-REPO = "mlemes/whitecircle-halo-finance-2026"
+REPO = "gambitech/whitecircle-halo-finance-2026"
 CATEGORIES = {
     "BR": ("Renda Fixa", "Ações", "Multimercado", "Cambial", "FII", "FIDC", "FIP"),
     "US": ("Credit", "Real Estate", "PE/Venture Capital", "Multistrategy", "Equity", "Derivatives/ Insurance linked securities", "Other", "Fund of Hedge Funds"),

@@ -52,7 +52,7 @@ release README for the PyArrow extraction example. Filter the country Parquet
 by `source_id` and write `markdown.encode("utf-8")` to `markdown_name`.
 The matching `markdown_sha256` verifies the exact original Markdown.
 The hashed path makes retries idempotent. Each edition stores its Markdown
-in the country partitions. [Private Hugging Face dataset](https://huggingface.co/datasets/mlemes/whitecircle-halo-finance-2026)
+in the country partitions. [Private Hugging Face dataset](https://huggingface.co/datasets/gambitech/whitecircle-halo-finance-2026)
 
 `check-regulatory` compares file hashes and routing/amendment row counts at
 both the documented revision and current HEAD. It reports all three
@@ -62,4 +62,4 @@ manifest independently. Expected routing counts are 355 train, 98 dev and
 If a verified routing split is missing and restoration is authorized, append
 `--restore-missing-routing` to `publish`. It will add the approved routing
 bytes and BBRC notice where missing in the same private commit.
-[Documented Regulatory Alerts revision](https://huggingface.co/datasets/mlemes/whitecircle-halo-finance-2026/tree/b9184e8e1a7af797bc35cd7b24e37c86e7fcbf3e/regulatory-alerts)
+[Documented Regulatory Alerts revision](https://huggingface.co/datasets/gambitech/whitecircle-halo-finance-2026/tree/b9184e8e1a7af797bc35cd7b24e37c86e7fcbf3e/regulatory-alerts)

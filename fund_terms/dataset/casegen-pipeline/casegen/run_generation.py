@@ -5,6 +5,7 @@ Run:
   python3 -m casegen.run_generation --pilot 10
   python3 -m casegen.run_generation --split train --concurrency 8
   python3 -m casegen.run_generation --retry-rejected
+  python3 -m casegen.run_generation --model deepseek/deepseek-v4.1-flash --provider baseten
 
 The API key is read from OPENROUTER_API_KEY at call time and is never printed,
 logged or written.  A receipt per filing lives in out/receipts/<sha256>.json;
@@ -33,6 +34,19 @@ MAX_VALIDATION_RETRIES = 2
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def apply_routing(body: dict, model: str | None = None, provider: str | None = None) -> dict:
+    """Return the request body routed to `provider` and/or sent as `model`.
+
+    Only these two fields change; prompts, messages and the other request
+    settings are left exactly as the split row built them.
+    """
+    if provider:
+        body = dict(body, provider={"only": [provider], "allow_fallbacks": False})
+    if model:
+        body = dict(body, model=model)
+    return body
 
 
 def receipts_dir():
@@ -194,6 +208,7 @@ async def _run_one(
         "split": row["split"],
         "ruleset_id": row["ruleset_id"],
         "model": body["model"],
+        "provider": body.get("provider"),
         "request_hash": request_hash,
         "updated_at": _now(),
         "attempts": attempts,
@@ -205,6 +220,9 @@ async def _run_one(
             usage = _usage_of(payload)
             record = {
                 "n": len(attempts) + 1,
+                # Per attempt, so a retry on another route keeps the earlier attempts' route.
+                "model": body["model"],
+                "provider": body.get("provider"),
                 "started_at": result.get("started_at"),
                 "finished_at": result.get("finished_at"),
                 "http_status": result.get("status"),
@@ -335,6 +353,7 @@ async def _run(args) -> dict:
     from .prompts import iter_requests
 
     for filing, row, body in iter_requests(split=args.split, only=only):
+        body = apply_routing(body, args.model, args.provider)
         if args.dry_run:
             common.write_json(requests_dir() / f"{row['source_sha256']}.json", body)
             counts["request_file"] += 1
@@ -343,7 +362,7 @@ async def _run(args) -> dict:
         if successful(receipt) and not args.retry_rejected:
             counts["skipped"] += 1
             continue
-        key = (row["generator_model"], row["ruleset_id"])
+        key = (body["model"], row["ruleset_id"])  # the routed model shares the cache prefix
         tasks.append(
             (
                 key,
@@ -414,10 +433,14 @@ def main(argv=None, client=None) -> int:
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--dry-run", action="store_true", help="write request files only")
     parser.add_argument("--retry-rejected", action="store_true", help="resend validator rejections")
+    parser.add_argument("--model", help="send every request as this model ID instead of the split row's")
+    parser.add_argument("--provider", help="route every request to this OpenRouter provider only")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--inputs")
     parser.add_argument("--out")
     args = parser.parse_args(argv)
+    if args.model and not args.provider:
+        parser.error("--model needs --provider: OpenRouter would otherwise route a non-OpenAI model to OpenAI")
     if args.inputs:
         os.environ["CASEGEN_INPUTS"] = args.inputs
     if args.out:
