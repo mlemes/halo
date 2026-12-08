@@ -42,7 +42,9 @@ import yaml
 # --- Pinned inputs ---------------------------------------------------------
 # 8xH200 ran out of memory at 131,072 and 98,304 (memtests of 2026-12-08: about 136 of 140 GiB allocated per GPU in
 # the Mamba scan's backward recompute); B200 has about 180 GiB per GPU. Blackwell needs Halo's Blackwell image.
-HALO_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
+# Pinned by digest: the tag blackwell-1.3.0 resolved to this digest on 2026-12-08 (registry HTTP API, image built
+# 2026-12-01). Run lora-v1 recorded only the tag, so its digest is inferred from that build date.
+HALO_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:828187917641e74394a435d907de31fb69a8d3d579dc8cf974fc009e16f4040c"
 GPU = "B200:8"
 # The Halo image sets WORKDIR /workspace (Dockerfile:103); the checkout lives there.
 HALO_DIR = os.environ.get("HALO_DIR", "/workspace")
@@ -220,9 +222,8 @@ cpu_image = (
 )
 gpu_image = (
     modal.Image.from_registry(HALO_IMAGE)
-    # Trackio is not in Halo's lock; its dependencies (huggingface-hub>=1.31, numpy<3, starlette, uvicorn) are
-    # already satisfied by the image or new, so pip changes none of the training stack's pinned packages.
-    .pip_install("trackio==0.46.0")
+    # Nothing is installed into the public image: Trackio is installed at run time (see _runtime_packages), so the
+    # image is the released one and the patch needs no rebuild or restart.
     .add_local_dir(str(LOCAL_DIR), "/app/sft", copy=False)
 )
 # The config is also inside /app/sft/configs; this puts it at a stable path.
@@ -556,11 +557,33 @@ def peak_memory_per_rank(samples: list[list[int]]) -> dict:
     return peaks
 
 
+# Trackio is not in Halo's lock; its dependencies (huggingface-hub>=1.31, numpy<3, starlette, uvicorn) are already
+# satisfied by the image or new, so pip changes none of the training stack's pinned packages.
+TRACKIO_PIN = "trackio==0.46.0"
+
+
+def _runtime_packages(config: dict | Path | str) -> list[str]:
+    """Packages a config needs on top of the public Halo image: Trackio only when it reports to Trackio."""
+    values = config if isinstance(config, dict) else yaml.safe_load(Path(config).read_text(encoding="utf-8"))
+    report_to = values.get("report_to") or []
+    report_to = [report_to] if isinstance(report_to, str) else list(report_to)
+    return [TRACKIO_PIN] if "trackio" in report_to else []
+
+
+def _install_runtime_packages(config: Path) -> None:
+    """Install the config's runtime packages into the running container before torchrun starts."""
+    packages = _runtime_packages(config)
+    if packages:
+        print("installing at run time:", " ".join(packages), flush=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", *packages], check=True)
+
+
 def _run_torchrun(config: Path, log_path: Path | None = None) -> int:
     """Run Halo's SFT under torchrun. With ``log_path`` the combined output is also kept there: Halo's efficiency
     numbers are only printed/logged, never written to ``trainer_state.json``, so the console is where they are read."""
     if not Path(SFT_SCRIPT).is_file():
         raise FileNotFoundError(f"{SFT_SCRIPT} not found in the image; set HALO_DIR.")
+    _install_runtime_packages(Path(config))
     command = ["torchrun", "--nproc_per_node=8", SFT_SCRIPT, str(config)]
     env = {**os.environ, **TORCHRUN_ENV}
     print("running:", " ".join(f"{key}={value}" for key, value in TORCHRUN_ENV.items()), " ".join(command), flush=True)

@@ -23,7 +23,7 @@ On 1,483 cases at three evaluation seeds, strict finding F1 rose from 4.02% to 1
 
 ## How to reproduce
 
-Run `run.command` in [submission.yaml](submission.yaml) from the checkout root in the pinned vLLM image with access to the private artifacts. It scores both checkpoints in one output directory. For a single model, `finetune.eval_command` accepts `LABEL`, `MODEL` and `REVISION`; its defaults select the merged SFT checkpoint. The two scoring windows totaled about 480 minutes. [Training recipe](../fund_terms/training/sft/README.md) · [Evaluation recipe](../fund_terms/eval/README.md)
+Run `run.command` in [submission.yaml](submission.yaml) from the checkout root in the pinned vLLM image (`public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db`, tag `vllm-0.32.0`, Halo 1.3.0) with access to the private artifacts. It scores both checkpoints in one output directory. For a single model, `finetune.eval_command` accepts `LABEL`, `MODEL` and `REVISION`; its defaults select the merged SFT checkpoint. The two scoring windows totaled about 480 minutes. [Training recipe](../fund_terms/training/sft/README.md) · [Evaluation recipe](../fund_terms/eval/README.md)
 
 ## Limits
 
@@ -37,3 +37,5 @@ The dataset and weights are private. Expert review, retention, full-size RL comp
 
 - Rules read and accepted by: @mlemes, 2026-12-07
 - Rules read and accepted by: @yankaled, 2026-12-08
+
+Public Halo images (resolved 2026-12-08): SFT used `halo:blackwell-1.3.0` = `sha256:828187917641e74394a435d907de31fb69a8d3d579dc8cf974fc009e16f4040c`; RL plans use `halo:hopper-1.3.0` = `sha256:aaeab65bf047504335f83964f88e41575e0d7d4b7e3562392b68f297701425c5`.

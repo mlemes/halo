@@ -48,7 +48,9 @@ def test_source_parses_and_holds_the_pinned_contract():
     assert not HF_TOKEN.search(source)
     assert "WANDB_API_KEY=" not in source
     assert 'Secret.from_name("wandb")' not in source
-    assert '.pip_install("trackio==' in source
+    gpu_image = source.split("gpu_image = (", 1)[1].split("\n)\n", 1)[0]
+    assert ".pip_install(" not in gpu_image
+    assert 'HALO_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:' in source
     assert "app.deploy(" not in source
     assert "app.run(" not in source
 

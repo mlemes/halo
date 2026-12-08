@@ -50,8 +50,10 @@ RELEASE_SUMS = f"{DATA_DIR}/cases/SHA256SUMS"
 SERVED_NAME = "v2-export"
 BASE_URL = "http://127.0.0.1:8000/v1"
 
-TRAIN_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
-VLLM_IMAGE = "vllm/vllm-openai:v0.27.1"
+# Public Halo images pinned by digest (tags resolved on 2026-12-08 through the registry HTTP API): hopper-1.3.0 for
+# scoring and training, vllm-0.32.0 for rollouts (the image that served the V1/V2 evaluation and the V2 pilot).
+TRAIN_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:aaeab65bf047504335f83964f88e41575e0d7d4b7e3562392b68f297701425c5"
+VLLM_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db"
 
 TRAIN_GPUS = 8  # torchrun --nproc_per_node; EP=8 with one dispatch group, so data-parallel size 8
 
@@ -73,11 +75,11 @@ halo_cpu_image = modal.Image.from_registry(TRAIN_IMAGE).add_local_dir(
     str(REPO), remote_path=REMOTE_REPO, ignore=[".git", "**/__pycache__", "**/*.pyc"]
 )
 
-# Rollouts: the vLLM image, so the server and collect_rollouts.py share one container.
+# Rollouts: Halo's vLLM image, so the server and collect_rollouts.py share one container. Nothing is pip-installed:
+# vLLM already depends on huggingface_hub.
 rollout_image = (
     modal.Image.from_registry(VLLM_IMAGE)
-    .entrypoint([])  # the vllm image's ENTRYPOINT is ["vllm", "serve"]; a Python function cannot start under it
-    .pip_install("huggingface_hub")
+    .entrypoint([])  # clear any serving ENTRYPOINT; a Python function cannot start under it
     .add_local_dir(str(REPO), remote_path=REMOTE_REPO)
 )
 

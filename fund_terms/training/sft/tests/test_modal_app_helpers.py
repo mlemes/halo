@@ -870,3 +870,12 @@ def test_historical_resume_requires_unique_ownership_and_matching_identity(tmp_p
     with pytest.raises(ValueError, match=error):
         modal_app._train_locked(32768, run_root.name, "checkpoint-25", _info(), "/prepared", run_root, "new")
     assert not (attempts / "new").exists()
+
+
+def test_trackio_is_installed_at_run_time_only_when_the_config_reports_to_it():
+    modal_app = load_modal_app()
+    TRACKIO_PIN, _runtime_packages = modal_app.TRACKIO_PIN, modal_app._runtime_packages
+    assert _runtime_packages({"report_to": "trackio"}) == [TRACKIO_PIN]
+    assert _runtime_packages({"report_to": ["trackio"]}) == [TRACKIO_PIN]
+    assert _runtime_packages({"report_to": "none"}) == []
+    assert _runtime_packages({}) == []

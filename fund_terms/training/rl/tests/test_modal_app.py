@@ -12,9 +12,19 @@ SOURCE = Path(modal_app.__file__).read_text(encoding="utf-8")
 
 def test_cpu_scoring_image_is_the_released_halo_image_without_a_pip_install():
     assert "halo_cpu_image = modal.Image.from_registry(TRAIN_IMAGE)" in SOURCE
-    assert modal_app.TRAIN_IMAGE == "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
+    assert modal_app.TRAIN_IMAGE == (
+        "public.ecr.aws/whitecircle/halo@sha256:aaeab65bf047504335f83964f88e41575e0d7d4b7e3562392b68f297701425c5"
+    )
     code = re.sub(r'""".*?"""|#[^\n]*', "", SOURCE, flags=re.S)
     assert "debian_slim" not in code and "pip install -e" not in code
+
+
+def test_rollouts_use_the_public_halo_vllm_image_without_a_pip_install():
+    assert modal_app.VLLM_IMAGE == (
+        "public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db"
+    )
+    code = re.sub(r'""".*?"""|#[^\n]*', "", SOURCE, flags=re.S)
+    assert ".pip_install(" not in code
 
 
 def entrypoint(**kwargs):
