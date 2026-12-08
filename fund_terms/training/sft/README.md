@@ -25,6 +25,8 @@ python3 prepare_data.py --source /mnt/hdd1/fund-casegen/dataset --out /tmp/sft_p
 python3 prepare_data.py --source hf --out /tmp/sft_prepared --max-length 131072   # pinned HF revision, needs HF_TOKEN
 ```
 
+`--eval-cases N` keeps a fixed subset of N validation rows as the evaluation split: each country keeps its share of the rows that fit, and within a country the rows with the smallest SHA-256 of their id are taken, so the subset does not depend on file order. The report records it under `eval_subset` (ids included), `kept.validation` counts the subset, and the preparation id covers N. The Modal `size` stage uses `EVAL_CASES = 300` (chosen on 2026-12-08: about 78% less evaluation compute at the same `eval_steps`); `--eval-cases 0` keeps every validation row. Each `train` RUN.json records the subset.
+
 Optional flags: `--no-save-to-disk` writes only the kept JSONL files (no `hf_dataset/`, so `memtest` and `train` refuse it), and `--limit 200` measures a prefix of each split for a quick look (its report is marked, so a training stage refuses it).
 
 Outputs: `train.jsonl`, `validation.jsonl` (kept cases only, every field preserved), `hf_dataset/` (the `save_to_disk` DatasetDict that Halo reads, `validation` is the eval split, with a `preparation_id.txt` naming the write that made it), `length_report.json` (distribution per split/country, counts above 16k/32k/64k/96k/128k, every dropped case, the preparation id, the SHA-256 of both kept splits and the source revision). `test.jsonl` is never read. `SHA256SUMS`, when present, must list and match `train.jsonl` and `validation.jsonl`.
