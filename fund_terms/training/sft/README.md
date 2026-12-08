@@ -1,6 +1,6 @@
 # Fund Terms Review: SFT stage
 
-Halo LoRA SFT of `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` (revision `a9904d24bcc1d289a1950fa9d2b978c47cf903b9`) on the `fund-terms-sft` train split, on one Modal node of 8×H200 with the `public.ecr.aws/whitecircle/halo:hopper-1.3.0` image. Code here is separable and licensed Apache-2.0 (`../../LICENSE`); the config is a Halo recipe adaptation.
+Halo LoRA SFT of `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` (revision `a9904d24bcc1d289a1950fa9d2b978c47cf903b9`) on the `fund-terms-sft` train split, on one Modal node of 8×B200 with the `public.ecr.aws/whitecircle/halo:blackwell-1.3.0` image (8×H200 ran out of memory at the case length; see the run below). Code here is separable and licensed Apache-2.0 (`../../LICENSE`); the config is a Halo recipe adaptation.
 
 | File | Purpose |
 |---|---|
@@ -53,7 +53,7 @@ The best weights are selected after the run, from the `eval_loss` entries in eac
 
 ## Run lora-v1 (2026-12-08)
 
-8×B200 on Modal, image `public.ecr.aws/whitecircle/halo:blackwell-1.3.0`, `--max-length 98304`, `--eval-cases 300`. Attempt `20261208T045310Z-510fc880`, preparation id `bd0d7a47…`, config SHA-256 `5be43aaa…` (full values in the attempt's `RUN.json`). 95 steps over 8,714 training cases; validation subset of 300 cases (183 BR, 117 US).
+8×B200 on Modal, image `public.ecr.aws/whitecircle/halo:blackwell-1.3.0`, `--max-length 98304`, `--eval-cases 300`. Attempt `20261208T045310Z-510fc880`, preparation id `bd0d7a47…`, config SHA-256 `5be43aaa…` (full values in the attempt's `RUN.json`). One epoch, 95 steps, seed 42, over 8,714 training cases (203 of the 8,917 exceed 98,304 tokens and were dropped, never truncated). Validation: a fixed 300-case subset (183 BR, 117 US) of the 1,349 validation cases that fit, chosen per country by hash of the case ID.
 
 | Step | eval_loss |
 |---:|---:|
@@ -62,6 +62,15 @@ The best weights are selected after the run, from the `eval_loss` entries in eac
 | 75 | **0.4550** |
 | 95 | 0.4588 |
 
+| Training metric | Value |
+|---|---:|
+| Mean train loss | 0.403 |
+| Training time (`train_runtime`) | 9,787 s (2 h 43 min) |
+| Samples per second | 0.617 |
+| Tokens attended | 4.66 × 10⁸ (about 47,600 tokens/s across 8 GPUs, about 5,950 per GPU; derived from the two lines above) |
+| Answer tokens with loss | 4,252,604 |
+| Peak GPU memory (memtest at 98,304) | 135.8–149.0 GiB per GPU |
+
 Best: `checkpoint-75`, uploaded with
 
 ```sh
@@ -69,7 +78,23 @@ modal run fund_terms/training/sft/push_checkpoint.py \
     --checkpoint lora-v1/20261208T045310Z-510fc880/checkpoint-75 --repo-id gambitech/ft-nemotron-sft-v2
 ```
 
-to `gambitech/ft-nemotron-sft-v2` (private) at revision `c6cc4ff219bfa910c69b5f3478759f41f63679c9`, 60.46 GiB merged bf16 weights. All four checkpoints and the attempt records are also copied off the volume to local storage.
+to `gambitech/ft-nemotron-sft-v2` (private) at revision `c6cc4ff219bfa910c69b5f3478759f41f63679c9`, 60.46 GiB merged bf16 weights. All four checkpoints and the attempt records are also copied off the volume to local storage, and the volume copies were then deleted.
+
+### Cost (Modal billing report, 2026-12-08)
+
+| Job | Hardware | Outcome | Cost |
+|---|---|---|---:|
+| `size` ×3 (131,072; 98,304; 98,304 with `--eval-cases 300`) | CPU | Data prepared | $0.70 |
+| `memtest` at 131,072 | 8×H200 | Out of memory | $6.22 |
+| `memtest` at 131,072, `expandable_segments` | 8×H200 | Out of memory | $1.58 |
+| `memtest` at 98,304 | 8×H200 | Out of memory (about 136.75 GiB allocated) | $2.70 |
+| `memtest` at 98,304 | 8×B200 | Passed, reload check passed | $14.13 |
+| `train` lora-v1, first launch | 8×B200 | Refused by Halo's start-up disk check (`save_total_limit` 6), no training | $2.58 |
+| `train` lora-v1 | 8×B200 | Completed, 95 steps | $168.22 |
+| `push_checkpoint.py` (checkpoint-75 to the Hub) | CPU | 60.46 GiB uploaded | $2.04 |
+| **Total** | | | **$198.17** |
+
+GPU time: 24.4 B200 GPU-hours (22.2 of them in the training run) and 2.1 H200 GPU-hours, at $7.49 and $4.99 per GPU-hour. Modal credits covered $196.03 and the network egress allowance $2.14; the volume ($0.60) fell under free storage. Billed: $0. The later 302 GiB download of the checkpoints to local storage was not yet in the billing report; at the listed $0.04/GiB it would be about $12.
 
 ## Measured (CPU only, 2026-12-07, local copy `/mnt/hdd1/fund-casegen/dataset`, no SHA256SUMS file there)
 
