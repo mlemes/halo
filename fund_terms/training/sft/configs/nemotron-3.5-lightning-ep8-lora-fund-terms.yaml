@@ -103,7 +103,11 @@ output_dir: /checkpoints/ft-nemotron-sft
 # --- Logging ---
 logging_steps: 1
 logging_first_step: true
-report_to: wandb                      # Fund Terms: WANDB_API_KEY comes from the Modal secret, as in the pilot
+report_to: trackio                    # Fund Terms: Hugging Face Trackio, logged with the HF_TOKEN of the Modal secret `huggingface`
+project: fund-terms-sft               # Fund Terms: the Trackio project; run_name names the run inside it
+trackio_space_id: ft-nemotron-sft-dashboard  # Fund Terms: dashboard Space, created under the token's account
+hub_private_repo: true                # Fund Terms: the dashboard Space is private (push_to_hub stays off)
+trackio_static_space_id: false        # Fund Terms: no frozen static copy of the dashboard after training
 remove_unused_columns: false
 dataloader_num_workers: 2
 

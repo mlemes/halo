@@ -191,7 +191,8 @@ VOLUMES = {
     "/data": data,
     "/root/.cache/huggingface": cache_volume,
 }
-SECRETS = [modal.Secret.from_name("huggingface"), modal.Secret.from_name("wandb")]
+# HF_TOKEN loads the pinned model and writes the Trackio dashboard (report_to: trackio in the config).
+SECRETS = [modal.Secret.from_name("huggingface")]
 
 # Pinned to the training image's own versions (uv.lock: datasets 587, tokenizers 2967, transformers 3090,
 # huggingface-hub 1313, jinja2 1360): token counts and the written Arrow tree are compared against what the GPU
@@ -209,6 +210,9 @@ cpu_image = (
 )
 gpu_image = (
     modal.Image.from_registry(HALO_IMAGE)
+    # Trackio is not in Halo's lock; its dependencies (huggingface-hub>=1.31, numpy<3, starlette, uvicorn) are
+    # already satisfied by the image or new, so pip changes none of the training stack's pinned packages.
+    .pip_install("trackio==0.46.0")
     .add_local_dir(str(LOCAL_DIR), "/app/sft", copy=False)
 )
 # The config is also inside /app/sft/configs; this puts it at a stable path.

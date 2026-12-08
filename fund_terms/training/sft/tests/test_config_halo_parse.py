@@ -80,6 +80,10 @@ UPSTREAM_FIELDS = frozenset(
 )
 
 
+# transformers' TrainingArguments fields the Fund Terms config adds for report_to: trackio; no Halo recipe sets them.
+TRACKIO_FIELDS = frozenset({"project", "trackio_space_id", "hub_private_repo", "trackio_static_space_id"})
+
+
 def config_values():
     return yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
 
@@ -145,7 +149,7 @@ def test_the_config_parses_as_yaml():
 @requires_halo_checkout
 def test_every_key_is_a_halo_or_upstream_field():
     keys = config_keys()
-    known = halo_field_names() | UPSTREAM_FIELDS
+    known = halo_field_names() | UPSTREAM_FIELDS | TRACKIO_FIELDS
     assert not keys - known, f"unknown for Halo's SFT dataclasses: {sorted(keys - known)}"
 
 
@@ -171,6 +175,8 @@ def test_the_fund_terms_changes_are_in_place():
     # The single-node long-context trial uses the CUDA-IPC buffer; the value must be one Halo accepts.
     assert values["ep_buffer_backend"] == EP_BUFFER_BACKEND
     assert values["output_dir"] == "/checkpoints/ft-nemotron-sft"
+    # Logged to a private Trackio Space with HF_TOKEN; no W&B key is needed.
+    assert values["report_to"] == "trackio" and values["hub_private_repo"] is True
     assert "PLACEHOLDER" in CONFIG.read_text(encoding="utf-8").split("max_length:")[1].splitlines()[0]
 
 
