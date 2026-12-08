@@ -165,11 +165,11 @@ def test_the_fund_terms_changes_are_in_place():
     assert values["dataset"] == [PREPARED_DATASET]
     assert "test_size" not in values                      # the prepared split's validation rows are the eval split
     assert values["seed"] == 42
-    # Every evaluation's weights are saved, and the six saves outlive the rotation that selects the best one after the
-    # run: save at each eval step, keep five of them plus the last.
+    # Every evaluation's weights are saved and outlive the rotation that selects the best one after the run.
     assert values["eval_steps"] == 25
     assert values["save_steps"] == values["eval_steps"] == 25
-    assert values["save_total_limit"] == 6
+    # ~95 steps at 98,304 tokens: saves at 25/50/75 and the final step, all four kept (Halo's disk check reserves 5).
+    assert values["save_total_limit"] == 4
     # The load is pinned, so a moved Hub `main` cannot change the weights under a run.
     assert values["model_revision"] == MODEL_REVISION
     # The single-node long-context trial uses the CUDA-IPC buffer; the value must be one Halo accepts.
@@ -303,7 +303,7 @@ def test_the_derived_configs_keep_the_base_and_aim_their_output_dir(tmp_path):
     train = configs["train"]
     assert train["eval_strategy"] == "steps"
     assert train["eval_steps"] == train["save_steps"] == 25
-    assert train["save_total_limit"] == 6
+    assert train["save_total_limit"] == 4
     assert type(train["save_steps"]) is int and type(train["num_train_epochs"]) is float
     assert train["run_name"] == "lora-v1"
     assert train["output_dir"] == str(pathlib.Path(tmp_path) / "lora-v1")

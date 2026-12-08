@@ -92,7 +92,10 @@ warmup_steps: 32
 eval_strategy: steps
 eval_steps: 25
 save_steps: 25
-save_total_limit: 6
+save_total_limit: 4
+# Fund Terms (2026-12-08): 4, not 6. At max_length 98,304 an epoch is ~95 steps, so the run saves at 25/50/75 and the
+# final step: 4 saves, all kept. Halo's start-up disk check reserves limit + 1 saves of ~63 GB at the rotation peak;
+# with 6 it asked for ~442 GB against the ~410 GB free on ft-sft-checkpoints and refused the run.
 # Fund Terms: kept true. A weights-only checkpoint is a warm restart in Halo (weights, LR schedule and step restored,
 # Adam moments reinitialized), which is all a 139-step LoRA run needs; exact resume needs false plus per-rank optimizer
 # shards, which a merged expert-LoRA save (~59 GiB) does not make cheaper. agent-docs/reference/checkpoints.md.
