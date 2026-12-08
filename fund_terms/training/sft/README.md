@@ -96,6 +96,8 @@ to `gambitech/ft-nemotron-sft-v2` (private) at revision `c6cc4ff219bfa910c69b5f3
 
 GPU time: 24.4 B200 GPU-hours (22.2 of them in the training run) and 2.1 H200 GPU-hours, at $7.49 and $4.99 per GPU-hour. Modal credits covered $196.03 and the network egress allowance $2.14; the volume ($0.60) fell under free storage. Billed: $0. The later 302 GiB download of the checkpoints to local storage was not yet in the billing report; at the listed $0.04/GiB it would be about $12.
 
+The merged checkpoint’s held-out evaluation used one Brev H100. Estimated inference cost was $3.86 within a $5.85 full allocation. [Paired evaluation of the base and merged checkpoint](../../eval/README.md#paired-brev-evaluation)
+
 ## Measured (CPU only, 2026-12-07, local copy `/mnt/hdd1/fund-casegen/dataset`, no SHA256SUMS file there)
 
 Tokens with the pinned chat template, prompt plus answer:

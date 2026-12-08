@@ -52,6 +52,21 @@ Whole-case (all findings together): validation 1216 -> 1328 of 1345 cases with f
 
 Adversarial answers on fixture case 5 (`eval/fixtures/cases.jsonl`, gold `fewer than 99 shares`): `no fewer than 99 shares` 1.0 -> 0.0; the equivalent `less than 99 shares` 0.0 -> 1.0 (0.75 -> 1.0 in the full four-finding case); fabricated clause with evidence `["a"]` 1.0 -> 0.0; `What is the weather under sec-23c-3-b-1?` 1.0 -> 0.0.
 
+## Frozen V2 training prompts
+
+The production list in [v2-train-ids.txt](config/v2-train-ids.txt) fixes the prompt order for both RL arms. It contains 8,407 IDs from the original 8,917-row training split at dataset revision `4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b`. No validation or test answers entered selection. The raw split is still the input to collection and is verified against the release SHA-256. The ordered ID file hashes to `8f2b3959733c942232fcd7b115e530fc64d27ae75d7dc3a06572e40b7601db8c`.
+
+On the seeded 800-case training sample, 67 findings in 54 cases missed full credit when scored against themselves. The 17 validation misses came from 17 cases. In all 84 findings the labeled current span was absent from the normalized reviewer prompt. We kept the original labels and reward rule. We held a whole training case out of rollouts if its reference answer could not earn 1.0. This held out 510 cases. The eligible pool contains 715 clean, 4,018 conflict and 3,674 missing-evidence cases. The reported test scores still cover the original frozen evaluation subset.
+
+The freeze script shuffles each training stratum with seed 1234 and interleaves them in that order. The pilot uses the first eight IDs and four responses per prompt. A larger run uses a longer prefix of this same order, with its size chosen against the pilot’s measured cost. Rebuild and compare the list from the checkout root:
+
+```sh
+python fund_terms/training/rl/freeze_train_pool.py "$SNAPSHOT/train.jsonl" /tmp/rebuilt-v2-train-ids.txt --workers 4
+cmp /tmp/rebuilt-v2-train-ids.txt fund_terms/training/rl/config/v2-train-ids.txt
+```
+
+Generate the V2 responses once. After collection, check the rollout manifest’s ordered IDs against the chosen prefix, the model revision against `c6cc4ff219bfa910c69b5f3478759f41f63679c9`, and the completed row count against the requested group count. The manifest’s `rollouts_sha256` binds the saved answers. Score that file once, inspect drop reasons for the two arms, and use one resolved group generation for both training runs. The prompt lock exists before inference. The completion digest can only be recorded after the model produces those answers.
+
 ## Offline checks
 
 ```bash
@@ -65,13 +80,13 @@ Preconditions (not done): V2 export on Volume `ft-rl` at `checkpoints/v2-export`
 
 ```bash
 SNAPSHOT=/path/to/dataset-release
-REVISION=v2-export-commit-or-hash
+REVISION=c6cc4ff219bfa910c69b5f3478759f41f63679c9
 (cd "$SNAPSHOT" && sha256sum -c --ignore-missing SHA256SUMS)
 modal volume create ft-rl
 modal volume put ft-rl "$SNAPSHOT/train.jsonl" rl/cases/train.jsonl
 modal volume put ft-rl "$SNAPSHOT/SHA256SUMS" rl/cases/SHA256SUMS
 SHA=$(awk '$2 == "train.jsonl" || $2 == "*train.jsonl" {print $1}' "$SNAPSHOT/SHA256SUMS")
-modal run fund_terms/training/rl/modal_app.py --step rollouts --pilot --revision "$REVISION" --cases-sha256 "$SHA"
+modal run fund_terms/training/rl/modal_app.py --step rollouts --pilot --case-ids fund_terms/training/rl/config/v2-train-ids.txt --revision "$REVISION" --cases-sha256 "$SHA"
 modal run fund_terms/training/rl/modal_app.py --step score --pilot --policies 1 --active-policies 1 --cases-sha256 "$SHA"
 modal run fund_terms/training/rl/modal_app.py --step train --arm both --pilot
 ```
@@ -83,6 +98,7 @@ For manual collection and scoring, run these commands from the checkout root ins
 ```bash
 python fund_terms/training/rl/collect_rollouts.py --cases /vol/rl/cases/train.jsonl --out /vol/rl/rollouts/pilot.jsonl \
   --base-url http://127.0.0.1:8000/v1 --model v2-export --n-cases 8 --seed 1234 --group-size 4 \
+  --case-ids fund_terms/training/rl/config/v2-train-ids.txt \
   --revision "$REVISION" --model-dir /vol/checkpoints/v2-export --cases-sha256 "$SHA"
 python fund_terms/training/rl/build_groups.py prepare --rollouts /vol/rl/rollouts/pilot.jsonl --out /vol/rl/unscored/pilot.jsonl
 mkdir -p /vol/rl/wc

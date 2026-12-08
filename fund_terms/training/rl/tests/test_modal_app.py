@@ -2,6 +2,7 @@
 """Review round 2 on the Modal wrapper: H2 (scoring image), M4/M5/M7 (required pins and confirmations)."""
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -101,3 +102,45 @@ def test_rollouts_step_writes_the_rollouts_tag_file(monkeypatch):
     monkeypatch.setattr(modal_app.rollouts, "remote", lambda *a, **k: calls.setdefault("r", a) and "ok", raising=False)
     entrypoint(step="rollouts", pilot=True, tag="policy-a", rollouts_tag="pilot", revision="r", cases_sha256="a" * 64)
     assert calls["r"][1].endswith("/rollouts/pilot.jsonl")
+
+
+@pytest.mark.parametrize("step", ["rollouts", "all"])
+def test_entrypoint_passes_frozen_list_and_original_train_pin(monkeypatch, step):
+    calls = []
+    monkeypatch.setattr(modal_app.rollouts, "remote", lambda *a, **k: calls.append((a, k)))
+    monkeypatch.setattr(modal_app.score, "remote", lambda *a: "/groups")
+    monkeypatch.setattr(modal_app.train, "remote", lambda *a: "/trained")
+    entrypoint(step=step, pilot=True, revision="r", cases_sha256="a" * 64,
+               active_policies=3, case_ids="fund_terms/ids.txt")
+    [(args, kwargs)] = calls
+    assert args[0] == modal_app.CASES_FILE
+    assert args[6] == "a" * 64
+    assert kwargs["case_ids"] == "fund_terms/ids.txt"
+
+
+@pytest.mark.parametrize(
+    "case_ids,expected",
+    [
+        ("fund_terms/ids.txt", "/repo/fund_terms/ids.txt"),
+        ("/repo/fund_terms/ids.txt", "/repo/fund_terms/ids.txt"),
+        ("/vol/rl/cases/ids.txt", "/vol/rl/cases/ids.txt"),
+        ("", None),
+    ],
+)
+def test_rollouts_forwards_optional_case_ids_to_collector(monkeypatch, case_ids, expected):
+    commands = []
+    server = SimpleNamespace(terminate=lambda: None, wait=lambda **kwargs: None)
+    monkeypatch.setattr(modal_app.subprocess, "Popen", lambda *a, **k: server)
+    monkeypatch.setattr(modal_app, "_mkdirs", lambda *a: None)
+    monkeypatch.setattr(modal_app, "_wait_for_server", lambda *a: None)
+    monkeypatch.setattr(modal_app, "_run", lambda command, cwd: commands.append(command))
+    monkeypatch.setattr(modal_app.volume, "commit", lambda: None)
+    kwargs = {"case_ids": case_ids} if case_ids else {}
+    modal_app.rollouts._raw_f_(modal_app.CASES_FILE, "/out", 8, 4, 0, "r", "a" * 64, **kwargs)
+    [command] = commands
+    assert command[command.index("--cases") + 1] == modal_app.CASES_FILE
+    assert command[command.index("--cases-sha256") + 1] == "a" * 64
+    if expected is None:
+        assert "--case-ids" not in command
+    else:
+        assert command[command.index("--case-ids") + 1] == expected

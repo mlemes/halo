@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import subprocess
@@ -299,11 +300,85 @@ def manifest_of(out):
     return json.loads(Path(f"{out}.manifest.json").read_text())
 
 
+def test_cli_collects_frozen_prefix_in_file_order(tmp_path, mock_server):
+    cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
+    case_ids = tmp_path / "ordered.txt"
+    raw = b"missing-0\r\nclean-0\r\nconflict-0"
+    case_ids.write_bytes(raw)
+    pinned = cr.file_sha256(cp)
+    result = subprocess.run(
+        [sys.executable, "collect_rollouts.py", "--cases", str(cp), "--out", str(out),
+         "--case-ids", str(case_ids), "--cases-sha256", pinned, "--base-url", mock_server.base_url,
+         "--model", "m", "--revision", "r1", "--n-cases", "2", "--seed", "0", "--group-size", "1"],
+        cwd=RL_DIR, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    expected_ids = ["missing-0", "clean-0"]
+    assert [row["case_id"] for row in read_jsonl(out)] == expected_ids
+    assert manifest_of(out)["case_ids"] == expected_ids
+    assert manifest_of(out)["case_ids_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert manifest_of(out)["cases_sha256"] == pinned
+
+
+@pytest.mark.parametrize(
+    "contents,n,extras,message",
+    [
+        (b"clean-0\nconflict-0\nconflict-0\n", 1, (), "duplicate.*conflict-0"),
+        (b"clean-0\nunknown\n", 1, (), "unknown"),
+        (b"clean-0\nval-0\n", 1, (), "val-0.*train"),
+        (b"clean-0\nconflict-0\n", 1, ("conflict-0",), "ambiguous.*conflict-0"),
+        (b"clean-0\n\n", 1, (), "blank"),
+        (b"clean-0\n", 2, (), "--n-cases"),
+        (b"clean-0\n", 0, (), "--n-cases"),
+        (b"clean-0\n", -1, (), "--n-cases"),
+    ],
+)
+def test_frozen_list_validates_even_unselected_ids(tmp_path, mock_server, contents, n, extras, message):
+    cp = small_cases(tmp_path, extra=[make_case(case_id, split="validation") for case_id in extras])
+    out, case_ids = tmp_path / "r.jsonl", tmp_path / "ids.txt"
+    case_ids.write_bytes(contents)
+    with pytest.raises(ValueError, match=message):
+        cr.run(cp, out, **run_kwargs(mock_server, n_cases=n, case_ids=case_ids, cases_sha256=cr.file_sha256(cp)))
+    assert mock_server.requests == []
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("change", ["bytes", "tail", "order", "add", "remove"])
+def test_resume_refuses_frozen_list_drift(tmp_path, mock_server, change):
+    cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
+    case_ids = tmp_path / "ids.txt"
+    case_ids.write_bytes(b"clean-0\nconflict-0\nmissing-0\n")
+    kwargs = run_kwargs(mock_server, n_cases=1, cases_sha256=cr.file_sha256(cp))
+    if change != "add":
+        kwargs["case_ids"] = case_ids
+    cr.run(cp, out, **kwargs)
+    before = manifest_of(out)
+    original_rows = out.read_bytes()
+    request_count = len(mock_server.requests)
+    assert cr.run(cp, out, **kwargs)["done_before"] == 1
+    if change == "bytes":
+        case_ids.write_bytes(b"clean-0\r\nconflict-0\r\nmissing-0\r\n")
+    elif change == "tail":
+        case_ids.write_bytes(b"clean-0\nmissing-0\n")
+    elif change == "order":
+        case_ids.write_bytes(b"conflict-0\nclean-0\nmissing-0\n")
+    elif change == "add":
+        kwargs["case_ids"] = case_ids
+    else:
+        kwargs.pop("case_ids")
+    with pytest.raises(cr.ManifestMismatch, match="case_ids_sha256"):
+        cr.run(cp, out, **kwargs)
+    assert manifest_of(out) == before
+    assert out.read_bytes() == original_rows
+    assert len(mock_server.requests) == request_count
+
+
 def test_manifest_binds_cases_prompts_and_settings(tmp_path, mock_server):
     cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
     cr.run(cp, out, **run_kwargs(mock_server, revision="ckpt-7", temperature=0.6, top_p=0.8, max_tokens=77))
     manifest = manifest_of(out)
     rows = read_jsonl(out)
+    assert "case_ids_sha256" not in manifest
     assert manifest["case_ids"] == [r["case_id"] for r in rows]
     assert sorted(manifest["prompt_sha256"]) == sorted(manifest["case_ids"])
     assert all(len(v) == 64 for v in manifest["prompt_sha256"].values())
@@ -451,11 +526,18 @@ def test_manifest_hashes_the_lookup_packet_including_its_date(tmp_path, mock_ser
         cr.run(cp, out, **run_kwargs(mock_server, n_cases=1))
 
 
-def test_pinned_case_file_digest_is_enforced_and_recorded(tmp_path, mock_server):
+@pytest.mark.parametrize("frozen", [False, True])
+def test_pinned_case_file_digest_is_enforced_and_recorded(tmp_path, mock_server, frozen):
     cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
+    kwargs = run_kwargs(mock_server, n_cases=1)
+    if frozen:
+        case_ids = tmp_path / "ids.txt"
+        case_ids.write_bytes(b"clean-0\n")
+        kwargs["case_ids"] = case_ids
     with pytest.raises(ValueError, match="not the pinned"):
-        cr.run(cp, out, **run_kwargs(mock_server, n_cases=1, cases_sha256="0" * 64))
-    cr.run(cp, out, **run_kwargs(mock_server, n_cases=1, cases_sha256=cr.file_sha256(cp)))
+        cr.run(cp, out, **kwargs, cases_sha256="0" * 64)
+    assert mock_server.requests == []
+    cr.run(cp, out, **kwargs, cases_sha256=cr.file_sha256(cp))
     manifest = json.loads(Path(f"{out}.manifest.json").read_text(encoding="utf-8"))
     assert manifest["cases_sha256"] == cr.file_sha256(cp)
 

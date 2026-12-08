@@ -158,6 +158,7 @@ def rollouts(
     cases_sha256: str,
     temperature: float = TEMPERATURE,
     max_tokens: int = ROLLOUT_MAX_TOKENS,
+    case_ids: str = "",
 ) -> str:
     """Serve the V2 export from the Volume, then collect `group_size` completions for each of `n_cases` cases.
 
@@ -167,6 +168,7 @@ def rollouts(
     server = subprocess.Popen(VLLM_COMMAND, stdout=sys.stdout, stderr=sys.stderr)
     try:
         _wait_for_server(f"{BASE_URL}/models")
+        case_ids_args = ["--case-ids", str(Path(REMOTE_REPO) / case_ids)] if case_ids else []
         _run(
             [
                 sys.executable,
@@ -195,6 +197,7 @@ def rollouts(
                 MODEL_DIR,
                 "--cases-sha256",
                 cases_sha256,
+                *case_ids_args,
             ],
             cwd=RL_DIR,
         )
@@ -470,6 +473,7 @@ def main(
     active_policies: int = -1,
     generation: str = "",
     rollouts_tag: str = "",
+    case_ids: str = "",
 ) -> None:
     """Run a step, or every step in order, on the `ft-rl` Volume.
 
@@ -479,8 +483,9 @@ def main(
 
     `--arm both` trains a then b from one resolved generation; `--generation <id>` pins it when an arm is
     trained alone. `--pilot` uses the 8-case, group-size-4 shakedown: 8 train cases, 4 completions each, and a `pilot` tag on every
-    artifact so nothing a full run needs is overwritten. The case file has to be on the Volume first; the pilot samples
-    its 8 cases from it with `--seed` through `collect_rollouts.py`.
+    artifact so nothing a full run needs is overwritten. The train case file has to be on the Volume first.
+    `--case-ids PATH` selects the first requested IDs in file order. Use a checkout-relative path or an absolute
+    path under `/repo` or `/vol`. With no list, the collector samples with `--seed`.
     """
     if step not in ("rollouts", "score", "train", "all"):
         raise SystemExit(f"--step must be rollouts, score, train or all, got {step!r}")
@@ -507,7 +512,7 @@ def main(
     rollouts_path = f"{DATA_DIR}/rollouts/{rollouts_tag or run_tag}.jsonl"
 
     if step in ("rollouts", "all"):
-        print(rollouts.remote(cases, rollouts_path, n, group, seed, revision, cases_sha256))
+        print(rollouts.remote(cases, rollouts_path, n, group, seed, revision, cases_sha256, case_ids=case_ids))
     if step in ("score", "all"):
         generation_dir = score.remote(cases, rollouts_path, run_tag, cases_sha256, active_policies, policies, group)
         print(generation_dir)

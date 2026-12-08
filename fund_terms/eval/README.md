@@ -12,6 +12,27 @@ The partner services follow the [candidate plan](../SUBMISSION.md):
 
 The metric definitions and score card come from the [evaluation metrics review](../../../docs/research/2026-review-fund-terms-eval-metrics.md). The exact contract is in [SPEC.md](SPEC.md).
 
+## Paired Brev evaluation
+
+On December 8, 2026, V1 and SFT V2 completed the same 1,483 cases at seeds 0, 1 and 2. Each cell shows V1 → V2, averaged over seeds. Caps count responses that reached the 16,384-token output limit.
+
+| Cases | Responses per model | Verdict accuracy | Strict precision | Strict recall | Strict F1 | Caps |
+|---|---:|---:|---:|---:|---:|---:|
+| Brazil | 2,481 | 52.08% → 81.14% | 0.58% → 14.89% | 0.66% → 8.77% | 0.62% → 11.04% | 683 → 1 |
+| U.S. | 1,968 | 75.10% → 89.13% | 7.76% → 28.48% | 11.81% → 18.20% | 9.36% → 22.21% | 70 → 0 |
+| All | 4,449 | 62.26% → 84.67% | 3.59% → 19.90% | 4.56% → 12.08% | 4.02% → 15.03% | 753 → 1 |
+
+The bootstrap resampled cases after averaging over their seeds. V2 gained 22.41 percentage points in verdict accuracy (95% CI +20.61 to +24.16), 12.72 points in per-case strict F1 (+11.84 to +13.61) and 9.45 points in per-case strict recall (+8.48 to +10.39). The offline replay reproduced all 8,898 scores. External judges, White Circle and retention were disabled.
+
+| One Brev H100 PCIe 80 GB per run | Hourly rate | Scoring time and estimated inference cost | Full allocation time and estimated cost |
+|---|---:|---:|---:|
+| V1 · Scaleway | $3.96 | 6 h 58 min · $27.59 | 7 h 10 min · $28.40 |
+| V2 · Massed Compute | $3.756 | 1 h 02 min · $3.86 | 1 h 33 min · $5.85 |
+
+Both GPUs were released. Estimates use unrounded elapsed time at each provider’s rate. The full allocation includes setup. The inferred cost of scoring the frozen workload fell by 86.0%.
+
+Both runs used vLLM 0.32.0 in `public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db` with concurrency 32 and thinking off. Both checkpoints rendered all 1,483 prompts identically. The full-size run used the pinned merged checkpoint in the command below. When using a prestarted server, pass `--base-url` and the alias vLLM serves (`--served-model sft-v2` in the recorded run).
+
 ## Install
 
 Use Python 3.11 or newer with `PyYAML` and `httpx`. Install `modal` only on the machine that deploys. Run these commands from the directory containing this README.
@@ -28,7 +49,8 @@ This is the command the organizers run. On a machine with one Hopper or Blackwel
 ```sh
 cd fund_terms/eval
 python3 -m fteval reproduce --name base --out runs/official
-python3 -m fteval reproduce --name sft --adapter-repo <org>/<adapter> --adapter-revision <commit> --out runs/official
+python3 -m fteval reproduce --name sft-v2 --model gambitech/ft-nemotron-sft-v2 \
+  --revision c6cc4ff219bfa910c69b5f3478759f41f63679c9 --out runs/official
 ```
 
 Each call:
@@ -41,7 +63,7 @@ Each call:
 
 The second call reuses the base answers already in `runs/official`, so the report shows both versions and their paired comparison. Useful options: `--seeds`, `--cases all` (every case in `--dataset`), `--dataset` (local path or `hf://datasets/REPO@REVISION/PATH`), `--extra-vllm-args '--tensor-parallel-size 2'`, `--base-url` (score an already running server), `--server-cmd` (replace the vLLM command; `{port}` is substituted) and `--dry-run`.
 
-Tested locally on 2026-12-06 with `--server-cmd` running Nemotron 3 Nano 4B on llama.cpp (RTX 3070): Hub download and SHA check, server start and stop, 2 cases × 2 seeds, then a second version merged into the same run with its paired comparison. Inside the Halo vLLM image (`public.ecr.aws/whitecircle/halo:vllm-0.32.0`, pulled 2026-12-06): Python 3.12, vLLM 0.32.0, PyYAML, httpx and huggingface_hub are present, all 60 tests pass, and every vLLM flag `reproduce` passes is defined in that vLLM version (checked in its source, since this machine has no container GPU access). Lightning on vLLM has not run yet (needs a Hopper GPU).
+Tested locally on 2026-12-06 with `--server-cmd` running Nemotron 3 Nano 4B on llama.cpp (RTX 3070): Hub download and SHA check, server start and stop, 2 cases × 2 seeds, then a second version merged into the same run with its paired comparison. Inside the Halo vLLM image (`public.ecr.aws/whitecircle/halo:vllm-0.32.0`, pulled 2026-12-06): Python 3.12, vLLM 0.32.0, PyYAML, httpx and huggingface_hub are present, all 60 tests pass, and every vLLM flag `reproduce` passes is defined in that vLLM version (checked in its source, since this machine has no container GPU access). Both full-size Lightning checkpoints subsequently completed the paired run on Brev H100s.
 
 **On Hugging Face Jobs:** `hfjobs/run_eval_job.py` uploads the code and case lists and runs the same `fteval reproduce` in one GPU job on the Halo vLLM image (`--both` scores base and adapter in one job). See the docstring.
 
@@ -83,7 +105,7 @@ python3 -m fteval serve --models-file models.yaml --model sft-v2
 
 Run the printed command, then paste the URL that `modal deploy` prints into `base_url`. Each version is deployed as its own app (`fteval-serve-<name>`), so versions can run side by side. The server follows the model card's validated single-H100 vLLM recipe on Halo 1.3.0's vLLM image (`public.ecr.aws/whitecircle/halo:vllm-0.32.0`): reasoning parser `nemotron_v3`, prefix caching for the shared rules text and a 262,144-token context (the longest prompt is about 148k tokens). An idle container stops after 5 minutes (`scaledown_window=300`), and at most one container runs (`max_containers=1`).
 
-**Cost:** deploying and evaluating uses paid GPU time. The full test split is 1,570 cases of about 70k prompt tokens, and each seed sends every case once. Measure throughput on a `limit: 20` run before a full run.
+**Cost:** deploying and evaluating uses paid GPU time. The pinned full test split has 4,697 cases. The official subset has 1,483, and each seed sends every selected case once. Measure throughput on a `limit: 20` run before a full run.
 
 ## 3. Run and report
 
@@ -138,4 +160,4 @@ python3 -m pytest -q tests tests_acceptance
 
 `tests_acceptance/` holds the black-box acceptance suite. A separate test-writer model wrote it from SPEC.md before the implementation existed. It needs the local fixtures.
 
-Measured on the full test split with mock answers (1,570 cases × 3 seeds × 2 models, no network): `run` took 105 s at 1.9 GB peak memory, and `report` took 1.9 s. Answers equal to gold score 1.0 on every metric.
+An earlier harness benchmark used mock answers (1,570 cases × 3 seeds × 2 models, no network): `run` took 105 s at 1.9 GB peak memory, and `report` took 1.9 s. Answers equal to gold score 1.0 on every metric.

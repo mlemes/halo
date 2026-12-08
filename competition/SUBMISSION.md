@@ -15,28 +15,19 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+Halo LoRA SFT teaches Nemotron to return a filing verdict, identify conflicting terms and cite the supporting text. The base and supervised checkpoints reviewed the same frozen Brazilian and U.S. cases. The two RL arms will test whether a shared set of sampled answers benefits from different rewards.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+On 1,483 cases at three evaluation seeds, strict finding F1 rose from 4.02% to 15.03% and verdict accuracy from 62.26% to 84.67%. Strict precision rose from 3.59% to 19.90% and recall from 4.56% to 12.08%. Output caps fell from 753 to 1 in 4,449 responses per model. Both runs used one H100 PCIe 80 GB with the same serving recipe. [Paired evaluation and costs](../fund_terms/eval/README.md#paired-brev-evaluation)
 
 ## How to reproduce
 
-```bash
-# the one command from run.command in submission.yaml
-```
-
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
-
-## What it builds on
-
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+Run `run.command` in [submission.yaml](submission.yaml) from the checkout root in the pinned vLLM image with access to the private artifacts. It scores both checkpoints in one output directory. For a single model, `finetune.eval_command` accepts `LABEL`, `MODEL` and `REVISION`; its defaults select the merged SFT checkpoint. The two scoring windows totaled about 480 minutes. [Training recipe](../fund_terms/training/sft/README.md) · [Evaluation recipe](../fund_terms/eval/README.md)
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+Brev inference cost an estimated $27.59 for V1 and $3.86 for V2. Full allocations were $28.40 and $5.85. The separate Modal SFT stage metered $198.17. The dataset and weights are private. Expert review, retention, full-size RL comparisons and public release are pending.
 
 ## Acknowledgment
 

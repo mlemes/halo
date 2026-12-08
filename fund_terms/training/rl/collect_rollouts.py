@@ -78,6 +78,38 @@ def select_cases(cases: list[dict], n: int, seed: int) -> list[dict]:
     return [case for index, name in enumerate(STRATA) for case in pools[name][: take[index]]]
 
 
+def select_frozen_cases(cases: list[dict], path: Path, n: int) -> tuple[list[dict], str]:
+    """Validate every listed ID and return the ordered prefix and the digest of the list bytes."""
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"cannot read --case-ids {path}: {exc.strerror}") from exc
+    case_ids = raw.decode("utf-8").splitlines()
+    requested = set()
+    for line, case_id in enumerate(case_ids, start=1):
+        if not case_id.strip():
+            raise ValueError(f"--case-ids {path} has a blank ID at line {line}")
+        if case_id in requested:
+            raise ValueError(f"--case-ids {path} has a duplicate ID {case_id!r}")
+        requested.add(case_id)
+    if not 1 <= n <= len(case_ids):
+        raise ValueError(f"--n-cases must be positive and at most the list length ({len(case_ids)}), got {n}")
+
+    by_id = {}
+    for case in cases:
+        case_id = case.get("id")
+        if case_id in requested:
+            if case_id in by_id:
+                raise ValueError(f"ambiguous case ID {case_id!r} appears more than once in --cases")
+            by_id[case_id] = case
+    for case_id in case_ids:
+        if case_id not in by_id:
+            raise ValueError(f"unknown case ID {case_id!r} in --case-ids")
+        if by_id[case_id].get("split") != "train":
+            raise ValueError(f"case ID {case_id!r} does not belong to the train split")
+    return [by_id[case_id] for case_id in case_ids[:n]], hashlib.sha256(raw).hexdigest()
+
+
 def read_jsonl(path) -> list[dict]:
     """Every non-blank line of a JSONL file, parsed."""
     with Path(path).open(encoding="utf-8") as handle:
@@ -317,12 +349,14 @@ def run(
     revision: str = "",
     model_dir: str | None = None,
     cases_sha256: str | None = None,
+    case_ids: str | Path | None = None,
 ) -> dict:
     """Collect the selected cases, resuming over an existing output; a failed case is recorded, not fatal.
 
     ``revision`` (the immutable id of the served checkpoint) is required, and ``model_dir`` binds it to the files
     mounted: their digest goes in the manifest. ``cases_sha256`` pins the case file; the manifest records the
     file's digest whether it is given or not, and ``build_groups.py merge`` checks it again.
+    ``case_ids`` selects a prefix of an ordered list of train IDs and binds the entire file to the manifest.
 
     The first run writes ``<out>.manifest.json`` with the selected cases and every setting, and a resume
     refuses an output whose manifest differs from this run's.
@@ -332,7 +366,13 @@ def run(
     actual_cases = file_sha256(cases_path)
     if cases_sha256 and cases_sha256 != actual_cases:
         raise ValueError(f"{cases_path} hashes to {actual_cases}, not the pinned {cases_sha256}")
-    selected = select_cases(read_jsonl(cases_path), n_cases, seed)
+    cases = read_jsonl(cases_path)
+    case_ids_sha256 = None
+    if case_ids is None:
+        selected = select_cases(cases, n_cases, seed)
+    else:
+        selected, case_ids_sha256 = select_frozen_cases(cases, Path(case_ids), n_cases)
+    del cases
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path = Path(f"{out_path}.manifest.json")
@@ -350,6 +390,8 @@ def run(
         max_tokens=max_tokens,
         chat_template_kwargs=dict(THINKING_KWARGS),
     )
+    if case_ids_sha256 is not None:
+        manifest["case_ids_sha256"] = case_ids_sha256
     _check_manifest(manifest_path, manifest, out_path.exists())
     if not manifest_path.exists():
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -402,6 +444,7 @@ def run(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", required=True, help="candidate cases JSONL")
+    parser.add_argument("--case-ids", type=Path, metavar="PATH", help="ordered UTF-8 file with one train case ID per line")
     parser.add_argument("--out", required=True, help="rollouts JSONL, appended to")
     parser.add_argument("--base-url", required=True, help="OpenAI-compatible root, for example http://host/v1")
     parser.add_argument("--model", required=True)
@@ -439,6 +482,7 @@ def main(argv: list[str] | None = None) -> int:
                 revision=args.revision,
                 model_dir=args.model_dir,
                 cases_sha256=args.cases_sha256,
+                case_ids=args.case_ids,
             )
         except (ManifestMismatch, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)

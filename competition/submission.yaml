@@ -31,10 +31,10 @@ track: "ft-nemotron"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Fund Terms Review on Nemotron 3.5 Lightning"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "Interim supervised checkpoint for evidence-backed Brazilian and U.S. fund reviews. V3 and V4 are pending."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,11 +54,11 @@ base_commit: "4a6c0a60420262c1da8de11b32277a0d1bc1581b"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
+  command: "cd fund_terms/eval && python3 -m fteval reproduce --name base --out runs/official && python3 -m fteval reproduce --name sft-v2 --model gambitech/ft-nemotron-sft-v2 --revision c6cc4ff219bfa910c69b5f3478759f41f63679c9 --out runs/official"       # ONE command that reproduces your result
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H100"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 480     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,18 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "strict finding F1, mean over three evaluation seeds"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "percent"
+  baseline: 4.02    # headline number WITHOUT your change (base commit, or the base model)
+  value: 15.03       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: 42
+  conditions: "SFT seed 42. Eval seeds 0,1,2 on 1,483 frozen cases (827 BR, 656 US), one H100 PCIe 80 GB per run, vLLM 0.32.0, context 262144, thinking off, temperature 0.6, top_p 0.95, output cap 16384, concurrency 32. 480 minutes covers both scoring windows. Providers and setup times differ."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points: [{label: "Verdict accuracy (%)", baseline: 62.26, value: 84.67}, {label: "Strict finding precision (%)", baseline: 3.59, value: 19.90}, {label: "Strict finding recall (%)", baseline: 4.56, value: 12.08}, {label: "Strict finding F1 (%)", baseline: 4.02, value: 15.03}]        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -102,15 +102,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/gambitech/ft-nemotron-sft-v2/tree/c6cc4ff219bfa910c69b5f3478759f41f63679c9"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  recipe: "fund_terms/training/sft/configs/nemotron-3.5-lightning-ep8-lora-fund-terms.yaml"            # path of the Halo config you trained with
+  command: "modal run fund_terms/training/sft/modal_app.py --stage size --max-length 98304 --eval-cases 300 && modal run fund_terms/training/sft/modal_app.py --stage train --max-length 98304 --run-name lora-v1"           # the training command you ran. Its seed goes in result.seed.
+  dataset: "https://huggingface.co/datasets/gambitech/whitecircle-halo-finance-2026/tree/4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b/fund-terms-review/sft-2026-12-06"           # where your FULL training dataset is, on HuggingFace
+  dataset_code: "fund_terms/dataset/casegen-pipeline"      # path of the code that generated it
+  generated_with: ["OpenAI via OpenRouter BYOK: openai/gpt-6-luna", "OpenAI via OpenRouter BYOK: openai/gpt-6.1-terra"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "cd fund_terms/eval && python3 -m fteval reproduce --name \"${LABEL:-sft-v2}\" --model \"${MODEL:-gambitech/ft-nemotron-sft-v2}\" --revision \"${REVISION:-c6cc4ff219bfa910c69b5f3478759f41f63679c9}\" --out runs/official"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "https://huggingface.co/datasets/gambitech/whitecircle-halo-finance-2026/blob/4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b/fund-terms-review/sft-2026-12-06/test.jsonl"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -157,9 +157,9 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
 agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+notes: "V1 base revision a9904d24bcc1d289a1950fa9d2b978c47cf903b9. The scoring images, funding estimates and paired results are documented in fund_terms/eval/README.md. Training requires competition compute and access to the pinned inputs."           # free form: anything else the judges should know
+limitations: "Interim SFT result. Dataset and merged weights are private. Final release rights, expert validation, retention, RL results and external judging remain open."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {model: "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", brev_inference_usd: "V1 27.59 / V2 3.86 estimated", brev_allocation_usd: "V1 28.40 / V2 5.85 estimated", modal_sft_usd: "198.17 metered", output_caps: "V1 753 / V2 1 of 4449 per model"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
