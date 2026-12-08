@@ -1,6 +1,6 @@
 # RL stage: offline GRPO, two matched arms
 
-Stage 2 of the [training architecture](../README.md#stage-2-rl-with-offline-grpo) (candidate `ft-nemotron`). Code lives in `halo-private/fund_terms/training/rl/` (Apache-2.0 for everything under `fund_terms/`; Halo patches keep Halo's license). Status: written and tested offline against a mock endpoint and fake White Circle scores. **Nothing has run on Modal or against the White Circle API.**
+Stage 2 of the [training architecture](../README.md#stage-2-rl-with-offline-grpo) (candidate `ft-nemotron`). Code lives in `halo-private/fund_terms/training/rl/` (Apache-2.0 for everything under `fund_terms/`; Halo patches keep Halo's license). The full-size V2 training pilot ran on Brev. Live White Circle scoring and both full-size RL training rounds are pending.
 
 | Arm | Reward per completion |
 |---|---|
@@ -65,7 +65,7 @@ python fund_terms/training/rl/freeze_train_pool.py "$SNAPSHOT/train.jsonl" /tmp/
 cmp /tmp/rebuilt-v2-train-ids.txt fund_terms/training/rl/config/v2-train-ids.txt
 ```
 
-Generate the V2 responses once. After collection, check the rollout manifest’s ordered IDs against the chosen prefix, the model revision against `c6cc4ff219bfa910c69b5f3478759f41f63679c9`, and the completed row count against the requested group count. The manifest’s `rollouts_sha256` binds the saved answers. Score that file once, inspect drop reasons for the two arms, and use one resolved group generation for both training runs. The prompt lock exists before inference. The completion digest can only be recorded after the model produces those answers.
+Generate the V2 responses once. After collection, check the rollout manifest’s ordered IDs against the chosen prefix, the model revision against `c6cc4ff219bfa910c69b5f3478759f41f63679c9`, and the completed row count against the requested group count. The manifest’s `rollouts_sha256` binds the saved answers. Score that file once, inspect drop reasons for the two arms, and use one resolved group generation for both training runs. The receipt below records the completed pilot.
 
 ## Offline checks
 
@@ -76,24 +76,58 @@ python3 -m py_compile fund_terms/training/rl/modal_app.py
 
 ## Pilot: 8 train prompts x 4 reviews
 
-Preconditions (not done): V2 export on Volume `ft-rl` at `checkpoints/v2-export`; White Circle environment created, policies created from `config/whitecircle_policies.json`, IDs pasted into `config/score_wc.yaml`; Modal Secret `whitecircle`. For a one-policy 32-check pilot deactivate the other policies **in the White Circle environment** (the scorer sends every active policy whatever `score_wc.yaml` lists), trim `policies:` to the one id and pass `--policies 1 --active-policies 1`. `--active-policies` is your confirmation of the server side, and the score step refuses to run without it.
+V2 produced 32 responses to eight frozen training prompts. Nineteen contained text and 13 contained only whitespace. All 32 stopped before the 6,144-token limit and earned zero task reward. All eight first turns sent a review as arguments to the lookup tool. The tool rejected all eight. Halo could not render seven of the tool calls for training. The one renderable group had four whitespace-only responses. Neither reward arm can learn from this batch: multiplying zero by a White Circle score still gives zero. The two Brev allocations used an estimated $5.71 in GPU time ($5.73 with the storage allowance, under the $10 cap). The Nebius startup failed before inference. The Lambda H100 PCIe generated the answers. Both instances were released. [Pilot receipt](config/v2-pilot-receipt.json)
+
+The saved transcript and answer digest is `da6681fd12c9306a4840e4224694a5881e8228ab1ec45ab4b37aad207f6b9ff4`. The receipt also pins the exact JSONL bytes, manifest, checkpoint tree and serving image. The private JSONL and manifest were backed up on a second disk. Keep these responses as pilot evidence. Hold live policy scoring and both RL runs. Before collecting a new batch, test that the first turn sends an evidence ID or quote and the final turn returns the review. A new pilot must demonstrate trainable groups with different task rewards.
+
+Recompute the task rewards from the checkout root using the private files. This pilot prints `32 responses; 0 groups with unequal task rewards`.
+
+```sh
+PYTHONPATH=fund_terms/training/rl python - "$PILOT_DIR/rollouts.jsonl" "$SNAPSHOT/train.jsonl" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+from collect_rollouts import read_jsonl, rollouts_digest
+from task_score import score_case_completions
+
+pilot, train = map(Path, sys.argv[1:])
+receipt = json.loads(Path("fund_terms/training/rl/config/v2-pilot-receipt.json").read_text())
+assert rollouts_digest(pilot) == receipt["rollouts_sha256"]
+rows = {row["case_id"]: row for row in read_jsonl(pilot)}
+with train.open() as source:
+    rewards = {
+        case["id"]: score_case_completions(rows[case["id"]]["completions"], case)
+        for line in source if (case := json.loads(line))["id"] in rows and case["split"] == "train"
+    }
+assert set(rewards) == set(rows) == set(receipt["first_eight_ids"])
+print(f"{sum(map(len, rewards.values()))} responses; "
+      f"{sum(len(set(group)) > 1 for group in rewards.values())} groups with unequal task rewards")
+PY
+```
+
+For a future pilot that passes the checks, stage the matching 29-file pinned Hub snapshot and rollout artifacts on the private `ft-rl` Volume. Create the White Circle environment and policies from `config/whitecircle_policies.json`, record their IDs in `config/score_wc.yaml`, and configure the `whitecircle` Modal Secret. For a one-policy 32-check pilot deactivate the other policies **in the White Circle environment** (the scorer sends every active policy whatever `score_wc.yaml` lists), trim `policies:` to the one id and pass `--policies 1 --active-policies 1`. `--active-policies` is your confirmation of the server side, and the score step refuses to run without it.
 
 ```bash
 SNAPSHOT=/path/to/dataset-release
+V2_SNAPSHOT=/path/to/pinned-hub-snapshot
+PILOT_DIR=/path/to/private/saved-pilot
 REVISION=c6cc4ff219bfa910c69b5f3478759f41f63679c9
 (cd "$SNAPSHOT" && sha256sum -c --ignore-missing SHA256SUMS)
 modal volume create ft-rl
 modal volume put ft-rl "$SNAPSHOT/train.jsonl" rl/cases/train.jsonl
 modal volume put ft-rl "$SNAPSHOT/SHA256SUMS" rl/cases/SHA256SUMS
 SHA=$(awk '$2 == "train.jsonl" || $2 == "*train.jsonl" {print $1}' "$SNAPSHOT/SHA256SUMS")
-modal run fund_terms/training/rl/modal_app.py --step rollouts --pilot --case-ids fund_terms/training/rl/config/v2-train-ids.txt --revision "$REVISION" --cases-sha256 "$SHA"
+modal volume put ft-rl "$V2_SNAPSHOT" checkpoints/v2-export
+modal volume put ft-rl "$PILOT_DIR/rollouts.jsonl" rl/rollouts/pilot.jsonl
+modal volume put ft-rl "$PILOT_DIR/rollouts.jsonl.manifest.json" rl/rollouts/pilot.jsonl.manifest.json
 modal run fund_terms/training/rl/modal_app.py --step score --pilot --policies 1 --active-policies 1 --cases-sha256 "$SHA"
 modal run fund_terms/training/rl/modal_app.py --step train --arm both --pilot
 ```
 
 Use the pinned dataset release and its own `SHA256SUMS`. Set `REVISION` to the immutable V2 export commit or hash.
 
-For manual collection and scoring, run these commands from the checkout root inside the containers with `SHA` and `REVISION` set as above.
+The manual commands below describe a future collection in a separate workspace after correcting the lookup turn. The frozen December 8 batch failed its offline checks.
 
 ```bash
 python fund_terms/training/rl/collect_rollouts.py --cases /vol/rl/cases/train.jsonl --out /vol/rl/rollouts/pilot.jsonl \

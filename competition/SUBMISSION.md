@@ -27,7 +27,9 @@ Run `run.command` in [submission.yaml](submission.yaml) from the checkout root i
 
 ## Limits
 
-Brev inference cost an estimated $27.59 for V1 and $3.86 for V2. Full allocations were $28.40 and $5.85. The separate Modal SFT stage metered $198.17. The dataset and weights are private. Expert review, retention, full-size RL comparisons and public release are pending.
+Brev inference cost an estimated $27.59 for V1 and $3.86 for V2. Full allocations were $28.40 and $5.85. The separate Modal SFT stage metered $198.17. The separate eight-prompt training pilot froze 32 responses, all with zero task reward, and used an estimated $5.73 on Brev including the storage allowance. [Pilot receipt](../fund_terms/training/rl/config/v2-pilot-receipt.json)
+
+The dataset and weights are private. Expert review, retention, full-size RL comparisons and public release are pending.
 
 ## Acknowledgment
 

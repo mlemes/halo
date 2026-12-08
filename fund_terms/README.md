@@ -10,6 +10,6 @@ The fine-tuned model (V2) is trained: Halo LoRA SFT on 8×B200 on Modal, best va
 
 On 1,483 held-out cases at three seeds, V1 and V2 scored 62.26% and 84.67% verdict accuracy and 4.02% and 15.03% strict finding F1. The Brev allocations cost an estimated $28.40 and $5.85, including $27.59 and $3.86 during scoring. [Paired evaluation](eval/README.md#paired-brev-evaluation)
 
-Both RL variants completed a [local smoke test](training/local_smoke/README.md) with simulated White Circle scores. The shared train-only prompt order is frozen. Pilot answer generation, live policy scoring and the full RL comparison are pending. [Prompt lock and reward check](training/rl/README.md#frozen-v2-training-prompts)
+Both RL variants completed a [local smoke test](training/local_smoke/README.md) with simulated White Circle scores. The shared train-only prompt order is frozen. The eight-prompt pilot produced 32 shared responses. All scored zero, so RL is on hold. Pilot compute cost an estimated $5.73 on Brev including the storage allowance. Live policy scoring and RL training are pending. [Prompt lock and reward check](training/rl/README.md#frozen-v2-training-prompts)
 
 The [submission notes](../competition/SUBMISSION.md) track dataset and model releases. Code in `fund_terms/` is [Apache-2.0](LICENSE). Changes to Halo outside this directory use the [Halo License](../LICENSE).

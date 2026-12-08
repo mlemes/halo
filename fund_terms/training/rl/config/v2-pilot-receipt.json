@@ -1,0 +1,91 @@
+{
+  "date": "2026-12-08",
+  "source_commit": "b236fec769f480884c7318296aaea010a1a0eb3c",
+  "model": "gambitech/ft-nemotron-sft-v2",
+  "model_revision": "c6cc4ff219bfa910c69b5f3478759f41f63679c9",
+  "dataset_revision": "4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b",
+  "split": "train",
+  "train_sha256": "79e7dab16a2a8ca451a950136c5c6644dd75c4fa9a23b5a73e9926511e0cabc9",
+  "frozen_ids_sha256": "8f2b3959733c942232fcd7b115e530fc64d27ae75d7dc3a06572e40b7601db8c",
+  "first_eight_ids": [
+    "aeedd91d0b7ad6f326c093587471ca1a561f51e5a3b01771ac3bb03072ae6f43-4",
+    "44068e0b036cadbc79342d1ed21f5b2c445f2a149db722745b909dbb8be4ec2c-8",
+    "4390de8e59a693e222314fca0ad379fc729b3c4a4429aef9fdff4dfad7ef2dd7-6",
+    "c79554befe46c496a210a1fd8ebedb1409808c7e02b2d32ddab898a7063d27cc-0",
+    "1faa41176c915c2dd06aae4b3a0449b47efdb2e847e0f97db8ff168ae3b1d671-8",
+    "27fd4b91944abdd0cbf55d41c1ff84d810f6b6c5f586324dff53872af0210e62-6",
+    "3146ba6c4cbee10a056d5442d38ace70719d077a84bff4a03394c47e860f498f-4",
+    "fdd61afd45c4412e18393c3158408dfeffdd301799e4de6bc53c21a7c2bbeecd-0"
+  ],
+  "model_tree_sha256": "e1d6b79e1c50711d61398748b918b2fcbb6e130754e57411780cbc63b73d5e3b",
+  "serving_image": "public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db",
+  "served_on": "1 x NVIDIA H100 PCIe 80 GB, tensor parallel size 1",
+  "context_tokens": 262144,
+  "tool_parser": "qwen3_coder",
+  "reasoning_parser": "nemotron_v3",
+  "thinking": false,
+  "prompt_order_seed": 1234,
+  "temperature": 1.0,
+  "top_p": 1.0,
+  "max_lookup_tokens": 512,
+  "max_final_tokens": 6144,
+  "groups": 8,
+  "answers_per_group": 4,
+  "answers": 32,
+  "whitespace_only": 13,
+  "pilot_status": "blocked: zero task reward for every response",
+  "lookup_hits": 0,
+  "finish_reasons": {
+    "stop": 32
+  },
+  "rollouts_sha256": "da6681fd12c9306a4840e4224694a5881e8228ab1ec45ab4b37aad207f6b9ff4",
+  "jsonl_file_sha256": "252cb1581905fe75b2866a9d6d8231e5d9fe8f90144cdc2f88b2c445dfcb31b6",
+  "manifest_file_sha256": "b8ff3b08445a7a62356805db93066a5f7b99703a62b7be8a1f48ed5d33abfd62",
+  "cpu_task_reward_check": {
+    "unrenderable_groups": 7,
+    "wholly_blank_groups": 2,
+    "lookup_results": {
+      "bad_arguments": 8
+    },
+    "usable_groups_with_unequal_task_rewards": 0,
+    "task_reward_errors": 0,
+    "groups_with_unequal_task_rewards": 0,
+    "groups_within_training_token_limits": 1,
+    "max_prompt_tokens": 10367,
+    "max_completion_tokens": 8,
+    "reward_distribution": {
+      "0.0": 32
+    }
+  },
+  "allocation_attempts": [
+    {
+      "provider": "Nebius",
+      "type": "gpu-h100-sxm.1gpu-16vcpu-200gb",
+      "id": "wvjo0zcfb",
+      "created_request_utc": "2026-12-08T16:43:12+00:00",
+      "release_confirmed_utc": "2026-12-08T17:07:23+00:00",
+      "hours": 0.403098,
+      "gpu_usd_per_hour": 5.4,
+      "estimated_gpu_usd": 2.1767,
+      "budget_rate_usd_per_hour": 5.45,
+      "release_reason": "provider-unhealthy-before-inference"
+    },
+    {
+      "provider": "Lambda",
+      "type": "gpu_1x_h100_pcie",
+      "id": "y79u9zhds",
+      "created_request_utc": "2026-12-08T17:07:31+00:00",
+      "release_confirmed_utc": "2026-12-08T17:54:04+00:00",
+      "hours": 0.775928,
+      "gpu_usd_per_hour": 4.548,
+      "estimated_gpu_usd": 3.5289,
+      "budget_rate_usd_per_hour": 4.55,
+      "release_reason": "completed"
+    }
+  ],
+  "estimated_gpu_usd": 5.71,
+  "estimated_with_storage_allowance_usd": 5.73,
+  "generation_window_minutes": 1.97,
+  "generation_window_gpu_usd": 0.15,
+  "budget_usd": 10
+}
