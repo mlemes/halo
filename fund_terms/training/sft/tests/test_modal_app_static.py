@@ -34,8 +34,8 @@ def test_source_parses_and_holds_the_pinned_contract():
     assert {"size_dataset", "memory_test", "train", "main", "derive_config"} <= functions
 
     for needle in (
-        "H200:8",
-        "hopper-1.3.0",
+        "B200:8",
+        "blackwell-1.3.0",
         "4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b",
         "ft-sft-checkpoints",
         "ft-sft-data",

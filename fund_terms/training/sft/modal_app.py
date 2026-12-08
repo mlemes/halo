@@ -40,7 +40,10 @@ import modal
 import yaml
 
 # --- Pinned inputs ---------------------------------------------------------
-HALO_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
+# 8xH200 ran out of memory at 131,072 and 98,304 (memtests of 2026-12-08: about 136 of 140 GiB allocated per GPU in
+# the Mamba scan's backward recompute); B200 has about 180 GiB per GPU. Blackwell needs Halo's Blackwell image.
+HALO_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
+GPU = "B200:8"
 # The Halo image sets WORKDIR /workspace (Dockerfile:103); the checkout lives there.
 HALO_DIR = os.environ.get("HALO_DIR", "/workspace")
 SFT_SCRIPT = f"{HALO_DIR}/scripts/training/sft.py"
@@ -979,7 +982,7 @@ def size_dataset(max_length: int = 131072, limit: int = 0, eval_cases: int = 0) 
 
 @app.function(
     image=gpu_image,
-    gpu="H200:8",
+    gpu=GPU,
     timeout=2 * 3600,
     volumes=VOLUMES,
     secrets=SECRETS,
@@ -1055,7 +1058,7 @@ def memory_test(max_length: int, steps: int = 4) -> dict:
 
 @app.function(
     image=gpu_image,
-    gpu="H200:8",
+    gpu=GPU,
     timeout=24 * 3600,
     volumes=VOLUMES,
     secrets=SECRETS,
