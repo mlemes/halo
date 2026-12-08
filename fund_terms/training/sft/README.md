@@ -6,7 +6,8 @@ Halo LoRA SFT of `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` (revision `
 |---|---|
 | `prepare_data.py` | Pinned dataset load, SHA-256 check, token count with the Nemotron chat template, length report, drop over `--max-length` (never truncate), Halo-ready output |
 | `configs/nemotron-3.5-lightning-ep8-lora-fund-terms.yaml` | Halo recipe adapted from `examples/sft/nemotron_h/nemotron-3.5-lightning-ep8-lora.yaml` |
-| `modal_app.py` | Modal jobs: `size` (CPU), `memtest` (8×H200, a few steps, memory/tokens/s plus checkpoint check), `train` (8×H200). Written, not deployed or run |
+| `modal_app.py` | Modal jobs: `size` (CPU), `memtest` (8×B200, a few steps, memory/tokens/s plus checkpoint check), `train` (8×B200). Run lora-v1 trained on 2026-12-08 (see below) |
+| `push_checkpoint.py` | Uploads one checkpoint from the `ft-sft-checkpoints` volume to a private Hugging Face model repo, from a CPU container (the weights never pass through the local machine) |
 | `tests/` | Offline tests |
 
 ## Offline tests
@@ -36,7 +37,7 @@ Outputs: `train.jsonl`, `validation.jsonl` (kept cases only, every field preserv
 ```sh
 modal run fund_terms/training/sft/modal_app.py --stage size --max-length 131072     # CPU: prepares /data/sft_prepared, shows the longest case
 modal run fund_terms/training/sft/modal_app.py --stage size --max-length 32768      # CPU: the candidate width N (rows above it are dropped and recorded)
-modal run fund_terms/training/sft/modal_app.py --stage memtest --max-length 32768    # 8xH200, a few steps + reload check
+modal run fund_terms/training/sft/modal_app.py --stage memtest --max-length 32768    # 8xB200, a few steps + reload check
 modal run fund_terms/training/sft/modal_app.py --stage train --max-length 32768 --run-name lora-v1
 ```
 
@@ -48,7 +49,27 @@ Each attempt writes its config and `RUN.json` under `/checkpoints/_attempts/<run
 
 `prepare_data.py` refuses, before it opens any output, a destination that is any source file (`train.jsonl`, `validation.jsonl`, `test.jsonl`, `SHA256SUMS`, compared by resolved path and by inode, so a hard link to the other split counts, and a dangling symlink counts too: the resolved target is compared whether or not it exists yet) or the same file as the other destination, and its report records `longest_kept`, the longest retained row. The memtest's width check uses that value, so a preparation that dropped some rows but kept others wider than the trial width is still refused before the GPUs start. A report that dropped rows but records no `longest_kept` is refused too (the overall maximum could be a dropped row): prepare it again. The post-memtest reload check opens every shard with `safetensors.safe_open` on CPU (dtype x shape bytes against each tensor's offsets, tensor names against the header and the index) in addition to the offset-tiling check; it has no fallback when `safetensors` is missing.
 
-The best weights are selected after the run, from the `eval_loss` entries in each saved checkpoint's `trainer_state.json`: Halo refuses `load_best_model_at_end` for a merged EP LoRA checkpoint, so the trainer ends on the last step and `select_best_checkpoint` in `modal_app.py` names the export instead. `save_total_limit: 6` keeps every one of the ~59 GiB merged saves, so the best is still there at the end; a NaN or infinite `eval_loss` never wins, the newest checkpoint with a readable `trainer_state.json` is used, and a run with no finite evaluation loss, or whose best step has no committed checkpoint (rotated away), fails instead of reporting completion, with the reason in `RUN.json` (`failure`); delete the losing directories after copying the export out. A resumed attempt carries the evaluation history of the attempt it forked from, so the best step may be a checkpoint of an earlier attempt. Each attempt's `RUN.json` records `resume_source` (`{"attempt_id", "step"}`, or null), written before training starts so a killed attempt keeps it; the search looks in the current attempt, then in the ancestors along that chain, and only at checkpoints with a step at or below the fork step of each link (a later checkpoint of an ancestor belongs to a branch this run did not continue). A resume is refused, and the search stops before an ancestor, whose `RUN.json` records another preparation id, split hashes, Arrow hashes, `max_length` or model revision than the current attempt (the checkpoints of other data or width are no candidates). For a record without `resume_source`, the search follows `resume_from_checkpoint`. A bare legacy resume requires one producer with matching identity. The job checks `RUN.json` under the run name and the attempt records under `_attempts/<run-name>/`. A historical attempt can own a checkpoint it saved in the shared directory after its resume step and up to its recorded final step. The job refuses the resume if ownership is unknown or ambiguous. Selection considers only the named checkpoint in the shared directory and skips earlier evaluations and evaluations inherited from an excluded ancestor.
+The best weights are selected after the run, from the `eval_loss` entries in each saved checkpoint's `trainer_state.json`: Halo refuses `load_best_model_at_end` for a merged EP LoRA checkpoint, so the trainer ends on the last step and `select_best_checkpoint` in `modal_app.py` names the export instead. `save_total_limit: 4` keeps every one of the ~59 GiB merged saves of a ~95-step run, so the best is still there at the end; a NaN or infinite `eval_loss` never wins, the newest checkpoint with a readable `trainer_state.json` is used, and a run with no finite evaluation loss, or whose best step has no committed checkpoint (rotated away), fails instead of reporting completion, with the reason in `RUN.json` (`failure`); delete the losing directories after copying the export out. A resumed attempt carries the evaluation history of the attempt it forked from, so the best step may be a checkpoint of an earlier attempt. Each attempt's `RUN.json` records `resume_source` (`{"attempt_id", "step"}`, or null), written before training starts so a killed attempt keeps it; the search looks in the current attempt, then in the ancestors along that chain, and only at checkpoints with a step at or below the fork step of each link (a later checkpoint of an ancestor belongs to a branch this run did not continue). A resume is refused, and the search stops before an ancestor, whose `RUN.json` records another preparation id, split hashes, Arrow hashes, `max_length` or model revision than the current attempt (the checkpoints of other data or width are no candidates). For a record without `resume_source`, the search follows `resume_from_checkpoint`. A bare legacy resume requires one producer with matching identity. The job checks `RUN.json` under the run name and the attempt records under `_attempts/<run-name>/`. A historical attempt can own a checkpoint it saved in the shared directory after its resume step and up to its recorded final step. The job refuses the resume if ownership is unknown or ambiguous. Selection considers only the named checkpoint in the shared directory and skips earlier evaluations and evaluations inherited from an excluded ancestor.
+
+## Run lora-v1 (2026-12-08)
+
+8×B200 on Modal, image `public.ecr.aws/whitecircle/halo:blackwell-1.3.0`, `--max-length 98304`, `--eval-cases 300`. Attempt `20261208T045310Z-510fc880`, preparation id `bd0d7a47…`, config SHA-256 `5be43aaa…` (full values in the attempt's `RUN.json`). 95 steps over 8,714 training cases; validation subset of 300 cases (183 BR, 117 US).
+
+| Step | eval_loss |
+|---:|---:|
+| 25 | 0.5259 |
+| 50 | 0.4594 |
+| 75 | **0.4550** |
+| 95 | 0.4588 |
+
+Best: `checkpoint-75`, uploaded with
+
+```sh
+modal run fund_terms/training/sft/push_checkpoint.py \
+    --checkpoint lora-v1/20261208T045310Z-510fc880/checkpoint-75 --repo-id gambitech/ft-nemotron-sft-v2
+```
+
+to `gambitech/ft-nemotron-sft-v2` (private) at revision `c6cc4ff219bfa910c69b5f3478759f41f63679c9`, 60.46 GiB merged bf16 weights. All four checkpoints and the attempt records are also copied off the volume to local storage.
 
 ## Measured (CPU only, 2026-12-07, local copy `/mnt/hdd1/fund-casegen/dataset`, no SHA256SUMS file there)
 
