@@ -154,3 +154,10 @@ def test_rollouts_forwards_optional_case_ids_to_collector(monkeypatch, case_ids,
         assert "--case-ids" not in command
     else:
         assert command[command.index("--case-ids") + 1] == expected
+
+
+def test_score_drops_groups_equal_in_both_arms():
+    import inspect
+
+    body = inspect.getsource(modal_app.score._raw_f_)
+    assert '"--drop-equal-groups"' in body

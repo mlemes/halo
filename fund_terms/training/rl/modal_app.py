@@ -337,6 +337,7 @@ def score(
             RELEASE_SUMS,
             "--export-dir",
             MODEL_DIR,
+            "--drop-equal-groups",
         ],
         cwd=RL_DIR,
     )

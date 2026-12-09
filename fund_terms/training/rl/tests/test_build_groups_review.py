@@ -306,3 +306,21 @@ def test_a_rerun_with_nothing_kept_leaves_the_old_pair_and_notes_the_failure(tmp
     assert bg.main([*argv, "--group-size", "2"]) == 1  # group size 2 matches no 4-completion rollout
     assert bg.resolve_generation(out)[0] == directory and (directory / "report.json").read_bytes() == before
     assert json.loads((tmp_path / "arms.report.failed.json").read_text(encoding="utf-8"))["kept"] == 0
+
+
+def test_cli_drop_equal_groups_flag_drops_the_all_equal_group_and_is_recorded(tmp_path):
+    case, rollout = one_case("cli-equal-0")
+    rp, cp, wp = tmp_path / "rollouts.jsonl", tmp_path / "cases.jsonl", tmp_path / "wc.jsonl"
+    write_jsonl(rp, [rollout])
+    write_jsonl(cp, [case])
+    write_jsonl(wp, [wc_row(bg.to_unscored_rows([rollout])[0], [1.0] * G)])
+    base = ["merge", "--rollouts", str(rp), "--cases", str(cp), "--wc-scored", str(wp),
+            "--cases-sha256", bg.file_sha256(cp), "--allow-unverified"]
+
+    assert bg.main([*base, "--out-dir", str(tmp_path / "kept")]) == 0
+    report = json.loads((bg.resolve_generation(tmp_path / "kept")[0] / "report.json").read_text())
+    assert report["drop_equal_groups"] is False and report["kept"] == 1
+
+    assert bg.main([*base, "--out-dir", str(tmp_path / "dropped"), "--drop-equal-groups"]) == 1
+    failed = json.loads((tmp_path / "dropped.report.failed.json").read_text())
+    assert failed["drop_equal_groups"] is True and failed["dropped"]["equal_both"] == 1

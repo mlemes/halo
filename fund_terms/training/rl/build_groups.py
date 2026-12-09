@@ -34,6 +34,7 @@ DROP_REASONS = (
     "prompt_mismatch",
     "overlength",
     "overlength_completion",
+    "equal_both",
 )
 # The arm configs read the rows' tool schema from this column (``tools_field: tools``); the measurer renders with it.
 TOOLS_FIELD = "tools"
@@ -213,13 +214,19 @@ def merge(
     measurer=None,
     max_prompt_tokens: int | None = None,
     max_completion_tokens: int | None = None,
+    drop_equal: bool = False,
 ) -> tuple[list[dict], list[dict], dict]:
     """Match each rollout with its White Circle row by full transcript and price it for both arms; a
     group either joins both arms or neither.
 
     With a ``measurer`` (see :func:`halo_measurer`) every kept history is measured as Halo trains it; a group over
     ``max_prompt_tokens`` (Halo would cut the start of the prompt) or with any completion over
-    ``max_completion_tokens`` (Halo would cut the scored JSON tail) is dropped from both arms."""
+    ``max_completion_tokens`` (Halo would cut the scored JSON tail) is dropped from both arms.
+
+    With ``drop_equal`` a group whose four rewards are equal in arm A **and** in arm B (``equal_both``, mostly all-zero
+    groups) is dropped from both arms: it has no advantage in either arm, so it carries no gradient but still costs
+    compute and counts in the loss's token mean. A group equal in one arm only stays in both, so both arms keep the same
+    cases."""
     rollouts, cases, wc_rows = _rows(rollouts), _rows(cases), _rows(wc_rows)
     cases_by_id = {case.get("id"): case for case in cases}
     case_counts = Counter(case.get("id") for case in cases)
@@ -271,8 +278,11 @@ def merge(
         gold, prompt = case_gold(case), case_prompt(case)
         scored = [task_score_safe(final, gold, prompt) for final in finals]
         rewards_a = [score for score, _ in scored]
-        scoring_errors += sum(failed for _, failed in scored)
         rewards_b = [a * float(w) for a, w in zip(rewards_a, wc_row["rewards"], strict=True)]
+        if drop_equal and len(set(rewards_a)) == 1 and len(set(rewards_b)) == 1:
+            dropped["equal_both"] += 1
+            continue
+        scoring_errors += sum(failed for _, failed in scored)
         completions = [[{"role": "assistant", "content": final}] for final in finals]
         arm_a.append({"prompt": rollout["prompt"], "completions": completions, "rewards": rewards_a,
                       "tools": [TOOL_SCHEMA]})
@@ -458,6 +468,11 @@ def main(argv: list[str] | None = None) -> int:
     combine.add_argument("--cases-sha256", help="sha256 of the train case file; with --release-sums it must agree")
     combine.add_argument("--export-dir", help="the served export: its digest must equal the rollout manifest's")
     combine.add_argument(
+        "--drop-equal-groups",
+        action="store_true",
+        help="drop groups whose rewards are equal in arm A and in arm B from both arms (equal_both); the Modal score step always passes it",
+    )
+    combine.add_argument(
         "--allow-unverified",
         action="store_true",
         help="smoke only: accept a bare --cases-sha256 and rollouts without a manifest",
@@ -499,7 +514,9 @@ def main(argv: list[str] | None = None) -> int:
         measurer=measurer,
         max_prompt_tokens=args.max_prompt_tokens,
         max_completion_tokens=args.max_completion_tokens,
+        drop_equal=args.drop_equal_groups,
     )
+    report["drop_equal_groups"] = args.drop_equal_groups
     report["cases_sha256"] = actual
     report["revision"] = (manifest or {}).get("revision")
     report["export_digest"] = (manifest or {}).get("export_digest")

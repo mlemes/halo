@@ -176,3 +176,22 @@ def test_cli_fake_wc_deterministic(tmp_path):
         assert row["case_id"] == src["case_id"] and row["completions"] == src["completions"]
         assert len(row["rewards"]) == G
         assert all(any(abs(x - v) < 1e-9 for v in (0, 1 / 3, 2 / 3, 1)) for x in row["rewards"])
+
+
+def test_drop_equal_removes_only_groups_equal_in_both_arms():
+    cases, rollouts = setup_world()
+    a, b, rep = bg.merge(rollouts, cases, wc_for(rollouts, FR), group_size=G, drop_equal=True)
+    # missing-0 is all 0 in both arms -> dropped; conflict-0 is all 1 in arm A but varies in arm B -> kept in both
+    assert rep["kept"] == 2 and rep["dropped"]["equal_both"] == 1
+    assert sum(rep["dropped"].values()) == 1
+    assert [r["prompt"] for r in a] == [r["prompt"] for r in b]
+    assert {r["prompt"][0]["content"] for r in a} == {r["prompt"][0]["content"] for r in rollouts[:2]}
+    assert rep["equal_reward_groups"] == {"arm_a": 1, "arm_b": 0}
+    assert rep["unequal_reward_groups"] == {"arm_a": 1, "arm_b": 2}
+    assert rep["by_stratum"]["missing_evidence"] == 0
+
+
+def test_drop_equal_is_off_by_default():
+    cases, rollouts = setup_world()
+    _, _, rep = bg.merge(rollouts, cases, wc_for(rollouts, FR), group_size=G)
+    assert rep["kept"] == 3 and rep["dropped"]["equal_both"] == 0
