@@ -44,7 +44,7 @@ def test_arms_identical_prompts_and_completions(pipeline):
     a, b = read_jsonl(pipeline["d"] / "arm_a.jsonl"), read_jsonl(pipeline["d"] / "arm_b.jsonl")
     assert len(a) == len(b) == 7
     for ra, rb in zip(a, b):
-        assert ra["prompt"] == rb["prompt"] and ra["completions"] == rb["completions"] and ra["tools"] == rb["tools"]
+        assert ra["prompt"] == rb["prompt"] and ra["completions"] == rb["completions"]
         assert len(ra["completions"]) == len(ra["rewards"]) == G
 
 
@@ -58,13 +58,10 @@ def test_rewards_bounded_and_b_le_a(pipeline):
 def test_rows_contain_only_expected_keys_and_prompt_shape(pipeline):
     for name in ("arm_a.jsonl", "arm_b.jsonl"):
         for row in read_jsonl(pipeline["d"] / name):
-            assert set(row) == {"prompt", "completions", "rewards", "tools"}
-            assert [t["function"]["name"] for t in row["tools"]] == ["lookup"]
+            assert set(row) == {"prompt", "completions", "rewards"}
             p = row["prompt"]
-            assert [m["role"] for m in p] == ["user", "assistant", "tool"]
-            assert p[1]["tool_calls"][0]["function"]["name"] == "lookup"
-            assert p[2]["tool_call_id"] == p[1]["tool_calls"][0]["id"]
-            assert json.loads(p[2]["content"])["found"] is True
+            assert [m["role"] for m in p] == ["user"]
+            assert p[0]["content"].startswith("Analyse the document")
             assert all(c[0]["role"] == "assistant" and len(c) == 1 for c in row["completions"])
 
 
@@ -86,11 +83,18 @@ def test_report_counts(pipeline):
     assert 0 <= rep["mean_reward"]["arm_a"] <= 1
 
 
-def test_rollout_balance_and_lookup_requests(pipeline):
+def test_rollout_balance_and_single_turn_requests(pipeline):
     rl = pipeline["rollouts"]
     assert sorted(r["stratum"] for r in rl) == ["clean"] * 3 + ["conflict"] * 3 + ["missing_evidence"] * 3
-    assert len(pipeline["server"].lookups()) == 9 and len(pipeline["server"].finals()) == 9 * G
-    assert all(r["lookup_hit"] for r in rl)
+    requests = pipeline["server"].chat_requests()
+    assert len(requests) == 9 * G
+    for request in requests:
+        body = request["body"]
+        assert "tools" not in body and "tool_choice" not in body
+        assert [m["role"] for m in body["messages"]] == ["user"]
+    for row in rl:
+        assert row["prompt"] == [{"role": "user", "content": row["prompt"][0]["content"]}]
+        assert len(row["completions"]) == len(row["finish_reasons"]) == G
 
 
 def test_resumable_second_run_writes_nothing(tmp_path, mock_server, cases_path):
@@ -119,12 +123,11 @@ def test_failure_isolation_end_to_end(tmp_path, mock_server):
     assert {u["case_id"] for u in unscored} == {"clean-0", "missing-0"}
 
 
-def test_miss_lookup_for_unknown_id_end_to_end(tmp_path, mock_server):
+def test_a_row_carries_no_lookup_or_tool_field(tmp_path, mock_server):
     cp = tmp_path / "c.jsonl"
-    write_jsonl(cp, [make_case("conflict-0", "conflict", extra_doc="LOOKUP_UNKNOWN")])
+    write_jsonl(cp, [make_case("conflict-0", "conflict")])
     out = tmp_path / "r.jsonl"
     cr.run(cp, out, base_url=mock_server.base_url, model="m", revision="r1", n_cases=1, seed=0, group_size=2)
     (row,) = read_jsonl(out)
-    assert row["lookup_hit"] is False
-    reply = json.loads(row["prompt"][2]["content"])
-    assert reply["found"] is False and reply["error"] == "not_found"
+    assert not {"lookup_hit", "tools", "tool_calls", "packet_sha256"} & set(row)
+    assert row["prompt"] == [{"role": "user", "content": row["prompt"][0]["content"]}]

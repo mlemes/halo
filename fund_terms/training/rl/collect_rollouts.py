@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Collect one lookup tool call and a group of completions per case, from an OpenAI-compatible server."""
+"""Collect a group of completions per case, from an OpenAI-compatible server.
+
+One turn per case: the SFT/eval prompt goes to the server unchanged, `group_size` answers are sampled with the same
+sampling settings, and the final answer's JSON is what the reward scores. Nothing is served with a tool schema, and no
+tool call is forced or answered here.
+"""
 
 import argparse
 import hashlib
@@ -12,28 +17,18 @@ from pathlib import Path
 import _paths  # noqa: F401
 import httpx
 
-from lookup_tool import TOOL_NAME, TOOL_SCHEMA, build_packet, execute_tool_call
-from task_score import case_gold
+from task_score import case_gold, case_prompt
 
 STRATA = ("clean", "conflict", "missing_evidence")
 
 # The served template renders <think> when thinking is on; finals are scored on the answer alone, and a
-# reasoning trace returned here would be dropped on the floor, so both turns ask for it off explicitly.
+# reasoning trace returned here would be dropped on the floor, so every request asks for it off explicitly.
 THINKING_KWARGS = {"enable_thinking": False}
 
 
 def _sha256(text: str) -> str:
-    """The digest the manifest records for a prompt or a schema."""
+    """The digest the manifest records for a prompt."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _tool_schema_sha256() -> str:
-    """A digest of the tool schema, so a resume cannot mix histories built from two schemas."""
-    return _sha256(json.dumps(TOOL_SCHEMA, sort_keys=True))
-
-
-class NoLookupCall(RuntimeError):
-    """The lookup turn ended without a tool call, so the case has no history to sample from."""
 
 
 class ManifestMismatch(RuntimeError):
@@ -175,7 +170,7 @@ def check_export(recorded, path) -> None:
 
 
 def rollouts_digest(path) -> str:
-    """The digest of what a rollouts file says: every row's case, history and completions, ordered by case ID, so
+    """The digest of what a rollouts file says: every row's case, prompt and completions, ordered by case ID, so
     file order and extra keys do not matter but an edited completion does."""
     rows = sorted(
         (
@@ -203,25 +198,11 @@ def _record_rollouts(manifest_path: Path, manifest: dict, out_path: Path) -> Non
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _packet_sha256(case: dict) -> str:
-    """A digest of everything the lookup tool can answer for the case (rules, document text, source, date), so a
-    change to the tool's inputs, such as the review date taken from the case record, cannot slip past a resume."""
-    packet = build_packet(case)
-    document = packet.document
-    body = {
-        "rules": dict(packet),
-        "document": [document.text, document.source, document.date] if document else None,
-    }
-    return _sha256(json.dumps(body, sort_keys=True, ensure_ascii=False))
-
-
 def _manifest(selected: list[dict], **settings) -> dict:
-    """What a resume is bound to: the selected cases, their prompts and lookup packets, and every sampling setting."""
+    """What a resume is bound to: the selected cases, their prompts, and every sampling setting."""
     return {
         "case_ids": [case.get("id") for case in selected],
-        "prompt_sha256": {case.get("id"): _sha256(case["messages"][0]["content"]) for case in selected},
-        "packet_sha256": {case.get("id"): _packet_sha256(case) for case in selected},
-        "tool_schema_sha256": _tool_schema_sha256(),
+        "prompt_sha256": {case.get("id"): _sha256(case_prompt(case)) for case in selected},
         **settings,
     }
 
@@ -272,40 +253,19 @@ def collect_case(
     max_tokens: int = 6144,
     top_p: float = 1.0,
 ) -> dict:
-    """A forced lookup call, then ``group_size`` completions sampled from the resulting history."""
-    prompt = case["messages"][0]["content"]
-    lookup_reply = _body(
-        client,
-        {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "tools": [TOOL_SCHEMA],
-            "tool_choice": {"type": "function", "function": {"name": TOOL_NAME}},
-            "temperature": 0,
-            "max_tokens": 512,
-            "chat_template_kwargs": dict(THINKING_KWARGS),
-        },
-    )
-    message = _served_message(lookup_reply, case, "lookup")
-    tool_calls = message.get("tool_calls") or []
-    if not tool_calls:
-        raise NoLookupCall(f"case {case.get('id')}: the lookup turn made no tool call")
-    call = tool_calls[0]
-    answer = execute_tool_call(build_packet(case), (call.get("function") or {}).get("arguments") or "")
-    history = [
-        {"role": "user", "content": prompt},
-        {"role": "assistant", "content": message.get("content") or "", "tool_calls": tool_calls},
-        {"role": "tool", "tool_call_id": call.get("id"), "content": answer},
-    ]
-    completions, finish_reasons = [], []
+    """``group_size`` single-turn answers to the case prompt, each its own request, so each is its own sample.
+
+    The messages are exactly the one-message prompt the SFT run and the eval send, and no request carries `tools` or
+    `tool_choice`: the model answers the review directly. `usage` is recorded only when the server reports it, one
+    entry per completion, aligned with `completions`."""
+    prompt = [{"role": "user", "content": case_prompt(case)}]
+    completions, finish_reasons, usage = [], [], []
     for _ in range(group_size):
         sampled = _body(
             client,
             {
                 "model": model,
-                "messages": history,
-                "tools": [TOOL_SCHEMA],
-                "tool_choice": "none",
+                "messages": [dict(prompt[0])],
                 "temperature": temperature,
                 "top_p": top_p,
                 "max_tokens": max_tokens,
@@ -319,16 +279,19 @@ def collect_case(
             raise RuntimeError(f"case {case.get('id')}: the final turn returned an inline <think> block")
         completions.append(completion)
         finish_reasons.append(sampled["choices"][0].get("finish_reason"))
-    return {
+        usage.append(sampled.get("usage"))
+    row = {
         "case_id": case.get("id"),
         "stratum": stratum(case),
-        "prompt": history,
+        "prompt": prompt,
         "completions": completions,
         "finish_reasons": finish_reasons,
-        "lookup_hit": bool(json.loads(answer).get("found")),
         "model": model,
         "chat_template_kwargs": dict(THINKING_KWARGS),
     }
+    if any(entry is not None for entry in usage):
+        row["usage"] = usage
+    return row
 
 
 def run(

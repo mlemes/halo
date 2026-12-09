@@ -5,8 +5,8 @@
 1. Data preparation, including the overlength filter.
 2. Halo LoRA SFT.
 3. Best-checkpoint selection and the reload check.
-4. vLLM serving with the Modal app's tool and reasoning parsers.
-5. Rollout collection with the forced lookup turn.
+4. vLLM serving with the Modal app's reasoning parser and serve flags.
+5. Rollout collection: four single-turn answers per case, no tool declaration.
 6. Faked White Circle scores.
 7. The two matched arm files.
 8. Halo offline GRPO on both arms.
@@ -30,6 +30,8 @@ fund_terms/training/local_smoke/run_local_smoke.sh
 
 ## Asserted by the script (run of 2026-12-07, work-r8; RTX 3070 8 GB, Halo 1.3.0, torch 2.11.0+cu130, vLLM 0.27.1)
 
+Latest run: 2026-12-09, work-r12, single-turn pipeline with LoRA GRPO arms, exit 0. If `/` is short of space, point `XDG_CACHE_HOME`, `VLLM_CACHE_ROOT`, `TORCHINDUCTOR_CACHE_DIR` and `TRITON_CACHE_DIR` at a larger disk: vLLM's compile cache fails with `No space left on device` otherwise. Its merge kept 7 of 7 groups, the GRPO row had a one-message prompt (5,336 tokens) and completions of 22 to 539 tokens, and each arm changed 56 of 89 tensors versus V2, including all 48 routed experts. The table below is the 2026-12-07 run.
+
 Values are from the run on the committed tree after review round 7 (`9d2d6ab6`). The script exits 0 in about 4 minutes. Each line below is one assertion; the run writes the measured values to `$WORK/asserted.json` and prints them last. The values are from that run; the assertions are the contract.
 
 | Check (`checks.py` or inline) | Asserts | Value in the run |
@@ -40,10 +42,10 @@ Values are from the run on the committed tree after review round 7 (`9d2d6ab6`).
 | SFT labels (`checks.py sft-labels`) | Halo's row path plus completion-only collator on a real row with findings: supervised labels equal their input ids, form one span, and decode to the assistant header, `<think></think>`, the exact gold answer and `<|im_end|>`, with no prompt text. Halo's span policy supervises the header too (`include_marker`) | 140 of 5,368 tokens |
 | Near-miss reward (`checks.py near-miss`) | through `task_score.score_case_completions` on a real case with exactly one conflict finding: gold 1.0, gold plus a spurious finding strictly between 0 and 1, a worsening edit and a wrong verdict exactly 0 | 1.0, 0.667, 0.0, 0.0 |
 | `merge` report | the merge runs with `--allow-unverified` (digest from the file itself) and `--export-dir` (rollout manifest and export digest still checked) and publishes `generations/<id>/` plus `CURRENT`; the report carries the export digest; lengths from Halo's renderer, prompt cap 16,384 and completion cap 1,024 respected, every kept group counted; both arms have an unequal-reward group (`arm_guard`) | 7 groups, max prompt 5,863, max completion 545 |
-| GRPO labels (`checks.py grpo-labels`) | Halo's `render_offline_grpo_row` and `tokenize_prompt_completions` on a real lookup history (user, assistant call, tool reply): the prompt ids hold the call, reply and the tool declaration (the function description, a field only the schema carries); the completions go through Halo's `OfflineGRPODataCollatorWithPadding` together with one extra shortened completion, and each is read back through `completion_attention_mask`: the masked ids equal the completion ids, padding is masked and holds the pad id; each completion's ids decode to the header, `<think></think>`, the final answer once, and `<|im_end|>`; no final answer in the prompt, no history in a completion | prompt 5,779 tokens, completions 22 / 533 / 539 / 537 |
+| GRPO labels (`checks.py grpo-labels`) | Halo's `render_offline_grpo_row` and `tokenize_prompt_completions` on a real arm row (one user turn): the row's columns are `prompt`, `completions` and `rewards`, the prompt ids hold the case prompt and no tool section, and the arm config declares no tool column; the completions go through Halo's `OfflineGRPODataCollatorWithPadding` together with one extra shortened completion, and each is read back through `completion_attention_mask`: the masked ids equal the completion ids, padding is masked and holds the pad id; each completion's ids decode to the header, `<think></think>`, the final answer once, and `<|im_end|>`; no final answer in the prompt, no history in a completion | prompt 5,779 tokens, completions 22 / 533 / 539 / 537 |
 | Both GRPO arms (`param_check`) | every tensor present, shape equal, finite; some moved from V2, including routed experts; the arms differ from each other | 74 and 73 of 89 tensors moved, 48 of 48 routed experts; 74 differ between arms |
 
-What also has to hold for the script to reach those lines: SFT trains 24 steps, the best checkpoint is selected and `RELOAD_CHECK` passes, vLLM serves with the Modal app's tool and reasoning parsers, the forced `lookup` call is made, four finals are sampled per case, and both GRPO runs complete.
+What also has to hold for the script to reach those lines: SFT trains 24 steps, the best checkpoint is selected and `RELOAD_CHECK` passes, vLLM serves with the Modal app's serve flags, four single-turn answers are sampled per case, and both GRPO runs complete.
 
 ### Historical numbers (not asserted)
 

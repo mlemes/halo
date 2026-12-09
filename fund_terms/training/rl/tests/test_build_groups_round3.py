@@ -33,7 +33,7 @@ def _export(tmp_path):
 
 def _manifest(rp, cp, export, **override):
     body = {"cases_sha256": bg.file_sha256(cp), "revision": "r1", "export_digest": cr.export_digest(export),
-            "rollouts_sha256": cr.rollouts_digest(rp), "tool_schema_sha256": cr._tool_schema_sha256()}
+            "rollouts_sha256": cr.rollouts_digest(rp)}
     body.update(override)
     rp.with_name(rp.name + ".manifest.json").write_text(json.dumps(body), encoding="utf-8")
 
@@ -180,3 +180,13 @@ def test_report_carries_the_export_digest_for_the_train_step(tmp_path):
     assert bg.main(argv) == 0
     report = json.loads((bg.resolve_generation(out)[0] / "report.json").read_text(encoding="utf-8"))
     cr.check_export(report["export_digest"], export)
+
+
+def test_rollouts_collected_with_the_lookup_turn_are_refused(tmp_path, capsys):
+    rp, cp, wp = _inputs(tmp_path)
+    export = _export(tmp_path)
+    _manifest(rp, cp, export, tool_schema_sha256="0" * 64)
+    argv = _argv(rp, cp, wp, tmp_path / "groups", "--cases-sha256", bg.file_sha256(cp), "--export-dir", str(export),
+                 "--allow-unverified")
+    assert bg.main(argv) == 2
+    assert "lookup tool turn" in capsys.readouterr().err

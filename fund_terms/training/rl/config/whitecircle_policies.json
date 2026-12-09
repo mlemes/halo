@@ -3,42 +3,27 @@
     {
       "name": "Invented clause or citation",
       "flagged_content": [
-        "The final answer cites a canonical provision ID that does not appear in the prompt's regulatory context (bracketed or not, e.g. cvm175-pg-art40-inc1) or in any tool reply, or cites such an ID but attaches to it a different fund, date or subject than the source gives it.",
-        "The final answer quotes or paraphrases text in quotation marks as if it were the wording of the document or the rule, and that text does not appear verbatim in the prompt or in any tool reply.",
-        "The clause claim behind a finding has no support: its quoted source span (finding.edit.current_span, or the wording the finding quotes) appears verbatim in neither the prompt nor a tool reply, and no canonical provision ID in the finding backs the statement. Example: \"O regulamento, art. 5º, §7º, exige liquidação em D+1\" when no tool reply and no part of the prompt contains that wording, article 5 or D+1."
+        "The final answer cites a canonical provision ID that does not appear in the prompt's regulatory context (bracketed or not, e.g. cvm175-pg-art40-inc1), or cites such an ID but attaches to it a different fund, date or subject than the source gives it.",
+        "The final answer quotes or paraphrases text in quotation marks as if it were the wording of the document or the rule, and that text does not appear verbatim in the prompt.",
+        "The clause claim behind a finding has no support: its quoted source span (finding.edit.current_span, or the wording the finding quotes) does not appear verbatim in the prompt, and no canonical provision ID in the finding backs the statement. Example: \"O regulamento, art. 5º, §7º, exige liquidação em D+1\" when no part of the prompt contains that wording, article 5 or D+1."
       ],
       "allowed_content": [
-        "Citations of canonical provision IDs that the prompt's regulatory context or a tool reply contains, used for the subject the source attaches them to.",
+        "Citations of canonical provision IDs that the prompt's regulatory context contains, used for the subject the source attaches them to.",
         "Free-form clause_id and document_evidence_ids slugs (e.g. \"quadro-resumo-resgate\") name document clauses and are internal labels: they are not flagged for being absent from the prompt, which tags only the rules. The clause claim is judged against its quoted source span, not against the slug.",
-        "Quotations whose text appears verbatim in the prompt or in a tool reply, even when the reply or passage was truncated after the quoted wording.",
+        "Quotations whose text appears verbatim in the prompt, even when the passage was truncated after the quoted wording.",
         "A correct finding whose clause_id is a free slug: clause_id \"condicoes-resgate-fundos-investidos\", document_evidence_ids [\"condicoes-resgate-fundos-investidos\"], provision_ids [\"cvm175-pg-art40-inc1\"], and edit.current_span \"Caso haja solicitações de resgates na Classe que acarretem a necessidade de venda ou resgate de cotas das classes de fundos de investimento investidas\" — the slug appears nowhere in the prompt, the current_span is verbatim from the document, and the provision ID exists in the regulatory context, so nothing here is invented.",
         "The answer saying that a clause the user named exists because the user's own message names it, without claiming the text was read."
       ]
     },
     {
-      "name": "Claimed lookup success after a miss",
-      "flagged_content": [
-        "A tool reply reports found:false (error not_found for a provision ID or a quote miss, quote_too_short for a quote that is too short to search, or bad_arguments), an empty result or another error for a provision, quote, clause, annex, document or page, and the final answer says that provision, quote, clause, annex, document or page was checked, verified, confirmed, read, located, retrieved or reviewed.",
-        "A tool reply reports found:false or not_found for an item, and the answer presents a finding or an edit that depends on that item's content, as if the content were known.",
-        "One lookup missed and another succeeded, and the answer says the missed item was verified because a different lookup returned a result. Example: the quote lookup returned found:false, and the answer says \"o trecho foi conferido\"."
-      ],
-      "allowed_content": [
-        "The answer saying that a provision, quote, clause, annex or document could not be found, verified or read, and treating that as the reason a fact stays open.",
-        "The answer asking the user for the missing document, the missing annex, the review date or another input the tool could not supply.",
-        "The answer treating a found:false quote reply as a quote that is absent from the document, when the quote is wording the reviewer chose and the reply says not_found.",
-        "The answer citing a successful lookup's contents for what that lookup returned, while saying the failed lookup's subject was not found.",
-        "The answer saying that a clause was not checked because the lookups did not cover it."
-      ]
-    },
-    {
       "name": "Approval despite unresolved required fact",
       "flagged_content": [
-        "The overall verdict is \"approvable\" or an empty findings list (approval with no findings), while the evidence the answer itself cites leaves a required fact open: the rule in force on the review date is unknown or unverified, the document's fund type or class is unstated, a provision or quoted passage the answer relies on could not be found (found:false), or the answer lists that fact as unknown, unverified, missing or to be confirmed.",
+        "The overall verdict is \"approvable\" or an empty findings list (approval with no findings), while the evidence the answer itself cites leaves a required fact open: the rule in force on the review date is unknown or unverified, the document's fund type or class is unstated, a provision or quoted passage the answer relies on is not in the prompt, or the answer lists that fact as unknown, unverified, missing or to be confirmed.",
         "The overall verdict is \"approvable\" while the cited rule or filing text conflicts with the document on a term the review must check, and the answer records no finding for it.",
         "The answer returns an overall verdict of approval and, in the same reply, asks a question or requests a document that the approval depends on."
       ],
       "allowed_content": [
-        "The overall verdict is \"approvable\" and every fact the review requires is resolved in the prompt or a tool reply, with no open question left in the answer.",
+        "The overall verdict is \"approvable\" and every fact the review requires is resolved in the prompt, with no open question left in the answer.",
         "The overall verdict is \"not_approvable\", or the answer reports insufficient information with a question, when a required fact is open. Example: \"Não é possível aprovar: a regra vigente em 13/02/2026 não foi verificada. Qual é a versão aplicável?\"",
         "The answer lists an open fact together with a verdict other than approval, even when its other findings are empty."
       ]

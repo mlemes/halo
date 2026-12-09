@@ -17,6 +17,6 @@ def final_text(completion) -> str:
 
 
 def transcript_hash(prompt, completions) -> str:
-    """sha256 over the whole prompt (user turn, lookup call, tool reply) and the ordered final answers."""
+    """sha256 over the whole prompt (the one user turn) and the ordered final answers."""
     body = {"prompt": prompt, "finals": [final_text(c) for c in completions or []]}
     return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()

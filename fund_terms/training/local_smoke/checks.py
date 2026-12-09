@@ -19,6 +19,10 @@ for path in (HALO, RL):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+# Section markers of a case prompt (casegen prompts.py), Portuguese and English.
+CONTEXT_MARKERS = ("[CONTEXTO REGULATÓRIO]", "[REGULATORY CONTEXT]")
+DOCUMENT_MARKERS = ("[DOCUMENTO]", "[DOCUMENT]")
+
 
 def record(name: str, facts: dict) -> None:
     line = json.dumps({"check": name, **facts}, ensure_ascii=False)
@@ -109,7 +113,7 @@ def _load_offline_module():
 
 
 def grpo_labels(tiny: str, arms: str) -> None:
-    """Halo's offline-GRPO row path on a real tool history: completion ids decode to the final answer alone."""
+    """Halo's offline-GRPO row path on a real arm row: completion ids decode to the final answer alone."""
     import yaml
     from transformers import AutoConfig, AutoTokenizer, GenerationConfig
 
@@ -125,11 +129,11 @@ def grpo_labels(tiny: str, arms: str) -> None:
     arm = yaml.safe_load((RL / "config" / "grpo_arm_a.yaml").read_text(encoding="utf-8"))
     row = _rows(str(resolve_generation(arms)[0] / "arm_a.jsonl"))[0]
     finals = [completion[0]["content"] for completion in row["completions"]]
-    tool_reply = next(message["content"] for message in row["prompt"] if message["role"] == "tool")
-    call = next(m for m in row["prompt"] if m.get("tool_calls"))["tool_calls"][0]["function"]
-    assert [m["role"] for m in row["prompt"]] == ["user", "assistant", "tool"], "not a lookup history"
+    assert set(row) == {"prompt", "completions", "rewards"}, f"arm row columns {sorted(row)}"
+    assert [m["role"] for m in row["prompt"]] == ["user"], "the prompt is not the one-message user turn"
+    assert "tools_field" not in arm, "the arm config still declares a tool column"
     rendered = offline.render_offline_grpo_row(
-        {**row, "prompt": row["prompt"], "completions": row["completions"]}, tokenizer, arm["tools_field"], None
+        {**row, "prompt": row["prompt"], "completions": row["completions"]}, tokenizer, None, None
     )
     prompt_ids, completion_ids = tokenize_prompt_completions(
         rendered["prompt"],
@@ -142,12 +146,10 @@ def grpo_labels(tiny: str, arms: str) -> None:
         eos_token_ids=eos,
     )
     prompt_text = tokenizer.decode(prompt_ids)
-    assert tool_reply in prompt_text and call["name"] in prompt_text, "the lookup call and reply are not in the prompt side"
-    # A schema-only field: the function description is not in the forced call or its reply, so it is in the prompt
-    # only when the template rendered the declared tools.
-    description = row["tools"][0]["function"]["description"]
-    assert description in prompt_text, "the tool schema (its function description) is not in the rendered prompt"
-    assert description not in tool_reply and description not in json.dumps(call), "the description is not schema-only"
+    # The case prompt's own section markers, in either language (the smoke's shortest cases are all U.S.).
+    assert any(m in prompt_text for m in CONTEXT_MARKERS) and any(m in prompt_text for m in DOCUMENT_MARKERS), (
+        "the case prompt is not in the prompt side"
+    )
     # Halo's own collator on the group, with one extra completion cut short so the batch really is padded: each
     # completion is read back through ``completion_attention_mask`` exactly as the trainer scores it.
     probe = list(completion_ids[0][: max(2, len(completion_ids[0]) // 2)])
@@ -172,8 +174,7 @@ def grpo_labels(tiny: str, arms: str) -> None:
             continue
         text = tokenizer.decode(padded[index][kept].tolist())  # exactly the attended positions
         assert final.strip() in text, "a completion's ids do not decode to its final answer"
-        assert tool_reply not in text and call["name"] not in text.replace(final, ""), "history leaked into the completion span"
-        assert "[REGULATORY" not in text and "[DOCUMENT" not in text, "prompt text inside the completion span"
+        assert not any(m in text for m in (*CONTEXT_MARKERS, *DOCUMENT_MARKERS)), "prompt text inside the completion span"
         wrapper = text.replace(final.strip(), "")
         assert "".join(wrapper.split()) == "<|im_start|>assistant<think></think><|im_end|>", f"completion wrapper {wrapper!r}"
         assert text.count(final.strip()) == 1
@@ -186,7 +187,7 @@ def grpo_labels(tiny: str, arms: str) -> None:
             "completion_tokens": [len(ids) for ids in completion_ids],
             "padded_width": int(padded.shape[1]),
             "padding_positions_masked": int((mask == 0).sum()),
-            "history": [m["role"] for m in row["prompt"]],
+            "prompt_roles": [m["role"] for m in row["prompt"]],
         },
     )
 

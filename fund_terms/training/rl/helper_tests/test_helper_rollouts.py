@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Focused tests for the rollout collection: request shapes, history, resumption, CLI wiring."""
+"""Focused tests for the rollout collection: request shapes, the one-turn prompt, resumption, CLI wiring."""
 
 import json
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -36,36 +38,17 @@ def make_case(case_id="case-1", prompt=PROMPT, split="train"):
     }
 
 
-def tool_call_message(argument_id="r-1"):
-    return {
-        "role": "assistant",
-        "content": None,
-        "tool_calls": [
-            {
-                "id": "call-1",
-                "type": "function",
-                "function": {"name": "lookup", "arguments": json.dumps({"id": argument_id})},
-            }
-        ],
-    }
-
-
-def handler_for(state, fail_marker=None):
+def handler_for(state, fail_marker=None, usage=None):
     def handle(request):
         body = json.loads(request.content)
         state["requests"].append((str(request.url), body))
         prompt = body["messages"][0]["content"]
         if fail_marker is not None and fail_marker in prompt:
             return httpx.Response(500, json={"error": "boom"})
-        if isinstance(body.get("tool_choice"), dict):
-            return httpx.Response(
-                200,
-                json={"choices": [{"message": tool_call_message(), "finish_reason": "tool_calls"}]},
-            )
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"role": "assistant", "content": "FINAL"}, "finish_reason": "stop"}]},
-        )
+        reply = {"choices": [{"message": {"role": "assistant", "content": "FINAL"}, "finish_reason": "stop"}]}
+        if usage is not None:
+            reply["usage"] = dict(usage)
+        return httpx.Response(200, json=reply)
 
     return handle
 
@@ -77,35 +60,25 @@ def client_for(state, fail_marker=None):
     )
 
 
-def test_collect_case_shapes_the_requests_and_the_history():
+def test_collect_case_shapes_the_requests_and_the_prompt():
     state = {"requests": []}
     result = collect_rollouts.collect_case(client_for(state), make_case(), model="m")
 
-    assert set(result) == {"case_id", "stratum", "prompt", "completions", "finish_reasons", "lookup_hit", "model",
+    assert set(result) == {"case_id", "stratum", "prompt", "completions", "finish_reasons", "model",
                            "chat_template_kwargs"}
     assert result["chat_template_kwargs"] == {"enable_thinking": False}
     assert result["case_id"] == "case-1" and result["stratum"] == "clean" and result["model"] == "m"
     assert result["completions"] == ["FINAL"] * 4
     assert result["finish_reasons"] == ["stop"] * 4
-    assert result["lookup_hit"] is True
-    assert len(result["prompt"]) == 3
-    assert result["prompt"][0] == {"role": "user", "content": PROMPT}
-    assert result["prompt"][1]["content"] == ""
-    assert result["prompt"][1]["tool_calls"][0]["id"] == "call-1"
-    assert result["prompt"][2]["role"] == "tool" and result["prompt"][2]["tool_call_id"] == "call-1"
-    assert json.loads(result["prompt"][2]["content"])["text"] == "Um fundo deve cobrar taxa justa."
+    assert result["prompt"] == [{"role": "user", "content": PROMPT}]
 
-    assert len(state["requests"]) == 5
-    lookup_url, lookup = state["requests"][0]
-    assert lookup_url == "http://test.local/v1/chat/completions"
-    assert lookup["tool_choice"] == {"type": "function", "function": {"name": "lookup"}}
-    assert lookup["temperature"] == 0 and lookup["max_tokens"] == 512
-    assert lookup["tools"][0]["function"]["name"] == "lookup"
-    assert all(body["chat_template_kwargs"] == {"enable_thinking": False} for _, body in state["requests"])
-    for _, sampled in state["requests"][1:]:
-        assert sampled["tool_choice"] == "none"
+    assert len(state["requests"]) == 4
+    for url, sampled in state["requests"]:
+        assert url == "http://test.local/v1/chat/completions"
+        assert sampled["messages"] == [{"role": "user", "content": PROMPT}]
+        assert "tools" not in sampled and "tool_choice" not in sampled
+        assert sampled["chat_template_kwargs"] == {"enable_thinking": False}
         assert sampled["n"] == 1
-        assert sampled["messages"] == result["prompt"]
         assert (sampled["temperature"], sampled["top_p"], sampled["max_tokens"]) == (1.0, 1.0, 6144)
 
 
@@ -115,38 +88,23 @@ def test_sampling_parameters_and_group_size_are_honoured():
         client_for(state), make_case(), model="m", group_size=2, temperature=0.7, top_p=0.9, max_tokens=99
     )
     assert len(result["completions"]) == 2
-    assert len(state["requests"]) == 3
+    assert len(state["requests"]) == 2
     _, sampled = state["requests"][1]
     assert (sampled["temperature"], sampled["top_p"], sampled["max_tokens"]) == (0.7, 0.9, 99)
 
 
-def test_a_lookup_miss_is_recorded():
+def test_usage_is_recorded_when_the_server_reports_it():
     state = {"requests": []}
-
-    def handle(request):
-        body = json.loads(request.content)
-        if isinstance(body.get("tool_choice"), dict):
-            return httpx.Response(
-                200, json={"choices": [{"message": tool_call_message("absent"), "finish_reason": "tool_calls"}]}
-            )
-        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "x"}}]})
-
-    client = httpx.Client(base_url="http://test.local/v1", transport=httpx.MockTransport(handle))
-    result = collect_rollouts.collect_case(client, make_case(), model="m", group_size=1)
-    assert result["lookup_hit"] is False
-    assert json.loads(result["prompt"][2]["content"])["error"] == "not_found"
+    usage = {"prompt_tokens": 7, "completion_tokens": 3}
+    client = httpx.Client(base_url="http://test.local/v1", transport=httpx.MockTransport(handler_for(state, usage=usage)))
+    result = collect_rollouts.collect_case(client, make_case(), model="m", group_size=2)
+    assert result["usage"] == [usage, usage]
 
 
-def test_no_tool_call_raises():
-    def handle(request):
-        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "hi"}}]})
-
-    client = httpx.Client(base_url="http://test.local/v1", transport=httpx.MockTransport(handle))
-    try:
-        collect_rollouts.collect_case(client, make_case(), model="m")
-    except collect_rollouts.NoLookupCall:
-        return
-    raise AssertionError("NoLookupCall not raised")
+def test_rows_carry_no_lookup_fields():
+    state = {"requests": []}
+    result = collect_rollouts.collect_case(client_for(state), make_case(), model="m", group_size=1)
+    assert not {"lookup_hit", "tools", "tool_calls", "finish_reason_detail"} & set(result)
 
 
 def write_cases(path, cases):
@@ -254,23 +212,16 @@ def test_main_builds_the_client_and_calls_run(tmp_path, monkeypatch):
 
 
 def test_reasoning_from_the_server_is_an_error_not_a_dropped_field():
-    def handle_final_with_reasoning(request):
-        body = json.loads(request.content)
-        if isinstance(body.get("tool_choice"), dict):
-            return httpx.Response(200, json={"choices": [{"message": tool_call_message(), "finish_reason": "tool_calls"}]})
+    def handle_with_reasoning(request):
         return httpx.Response(
             200,
             json={"choices": [{"message": {"role": "assistant", "content": "FINAL", "reasoning_content": "r"},
                                "finish_reason": "stop"}]},
         )
 
-    client = httpx.Client(base_url="http://test.local/v1", transport=httpx.MockTransport(handle_final_with_reasoning))
-    try:
+    client = httpx.Client(base_url="http://test.local/v1", transport=httpx.MockTransport(handle_with_reasoning))
+    with pytest.raises(RuntimeError, match="reasoning_content"):
         collect_rollouts.collect_case(client, make_case(), model="m", group_size=1)
-    except RuntimeError as exc:
-        assert "reasoning_content" in str(exc)
-        return
-    raise AssertionError("reasoning was dropped instead of rejected")
 
 
 def test_a_resume_with_another_revision_is_refused(tmp_path):

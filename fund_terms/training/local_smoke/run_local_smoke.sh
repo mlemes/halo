@@ -73,13 +73,13 @@ CKPT=$(cd "$SFT" && "$PY" -c "import sys, modal_app as m; print(m.select_best_ch
 #    Nemotron-H attention has no position encoding), default mamba backend and sampler (flashinfer JIT needs ninja).
 VLLM_USE_FLASHINFER_SAMPLER=0 VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 "$VLLM_VENV/bin/vllm" serve "$CKPT" \
   --served-model-name v2-tiny --port 8011 --max-model-len 16384 --gpu-memory-utilization 0.8 --enable-prefix-caching \
-  --async-scheduling --mamba-ssm-cache-dtype float16 --reasoning-parser nemotron_v3 --enable-auto-tool-choice \
-  --tool-call-parser qwen3_coder --trust-remote-code > "$WORK/vllm.log" 2>&1 &
+  --async-scheduling --mamba-ssm-cache-dtype float16 --reasoning-parser nemotron_v3 --trust-remote-code \
+  > "$WORK/vllm.log" 2>&1 &
 VLLM_PID=$!
 trap 'kill $VLLM_PID 2>/dev/null || true' EXIT
 until curl -sf localhost:8011/v1/models >/dev/null; do kill -0 $VLLM_PID; sleep 2; done
 
-# 6. Rollouts: one forced lookup turn, then 4 final answers per case.
+# 6. Rollouts: four single-turn answers per case, from the one-message SFT/eval prompt.
 CASES_SHA=$(sha256sum "$WORK/prepared/train.jsonl" | cut -d' ' -f1)
 rm -f "$WORK/rollouts.jsonl"*
 (cd "$RL" && "$PY" collect_rollouts.py --cases "$WORK/prepared/train.jsonl" --out "$WORK/rollouts.jsonl" \
@@ -145,7 +145,7 @@ for arm in "ab":
 open(f"{w}/asserted.json", "a").write(json.dumps({"check": "merge-report", "kept": report["kept"], "dropped": report["dropped"], "lengths": report["lengths"], "unequal": report["unequal_reward_groups"], "equal": report["equal_reward_groups"]}) + "\n")
 print({k: report[k] for k in ("kept", "dropped", "unequal_reward_groups", "lengths")})
 EOF
-# Halo's offline-GRPO row path on a real lookup history: the prompt and completion id spans, decoded.
+# Halo's offline-GRPO row path on a real arm row: the prompt and completion id spans, decoded.
 "$PY" "$CHECKS" grpo-labels "$WORK/tiny" "$WORK/arms"
 
 # 9. Offline GRPO, both arms, from the real configs through the Modal app's own pilot_spec (no warmup, no held-out
@@ -155,6 +155,8 @@ for arm in a b; do
 import sys, yaml, modal_app
 c = modal_app.pilot_spec(yaml.safe_load(open(sys.argv[1])))
 w, arm, ckpt, gen = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+# The arms' LoRA layout (attention, Mamba and routed-expert projections, merged on save) runs as is: the SFT step
+# above trains the same layout on the tiny model at EP=1.
 c.update(model_name_or_path=ckpt, expert_parallel_size=1, dataset=[f"{gen}/arm_{arm}.jsonl"],
          gradient_accumulation_steps=2, max_prompt_length=16384, max_completion_length=1024,
          output_dir=f"{w}/grpo-{arm}", save_steps=3, dataloader_num_workers=0, attn_implementation="sdpa")

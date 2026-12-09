@@ -21,7 +21,7 @@ from transcripts import final_text
 
 CACHE_FORMAT = 2  # 1 was the round-2 ``{key, row}`` lines; 2 is ``{v, key, reward, extra}``
 PLACEHOLDER_MARKERS = ("PLACEHOLDER", "POLICY_ID_", "ENVIRONMENT_ID")
-_ROW_FIELDS = frozenset({"prompt", "completions", "rewards", "case_id", "tools"})
+_ROW_FIELDS = frozenset({"prompt", "completions", "rewards", "case_id"})
 
 
 def config_hash(config_text: str) -> str:

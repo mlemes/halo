@@ -9,7 +9,6 @@ import build_groups as bg
 import task_score as ts
 from conftest import (RL_DIR, good_final, make_case, make_rollout, read_jsonl, wc_row,
                       wrong_overall_final, write_jsonl)
-from lookup_tool import TOOL_SCHEMA
 
 G = 4
 
@@ -38,9 +37,9 @@ def test_to_unscored_rows():
     rows = bg.to_unscored_rows(rollouts)
     assert [r["case_id"] for r in rows] == ["clean-0", "conflict-0", "missing-0"]
     r = rows[0]
-    assert r["prompt"] == rollouts[0]["prompt"] and len(r["prompt"]) == 3
+    assert r["prompt"] == rollouts[0]["prompt"] and len(r["prompt"]) == 1
     assert r["completions"] == [[{"role": "assistant", "content": t}] for t in rollouts[0]["completions"]]
-    assert r["tools"] == [TOOL_SCHEMA]
+    assert "tools" not in r
 
 
 def test_merge_rewards_and_row_shape():
@@ -48,8 +47,7 @@ def test_merge_rewards_and_row_shape():
     a, b, rep = bg.merge(rollouts, cases, wc_for(rollouts, FR), group_size=G)
     assert len(a) == len(b) == 3
     for row in a + b:
-        assert set(row) == {"prompt", "completions", "rewards", "tools"}
-        assert row["tools"] == [TOOL_SCHEMA]
+        assert set(row) == {"prompt", "completions", "rewards"}
     assert a[0]["prompt"] == rollouts[0]["prompt"] == b[0]["prompt"]
     assert a[0]["completions"] == b[0]["completions"] == bg.to_unscored_rows(rollouts)[0]["completions"]
     assert a[0]["rewards"] == [pytest.approx(x) for x in (1, 1, 0, 0)]

@@ -85,18 +85,20 @@ class _Reply:
         return self._payload
 
 
-class FinalsClient:
-    """Forward lookups to the mock server and answer every final sample with one canned message."""
+class CannedClient:
+    """Answer every request with one canned message, so a served boundary can be tested in isolation."""
 
-    def __init__(self, inner, message):
+    def __init__(self, inner, message, usage=None):
         self.inner = inner
         self.base_url = inner.base_url
         self.message = message
+        self.usage = usage
 
     def post(self, url, json=None):
-        if (json or {}).get("tool_choice") == "none":
-            return _Reply({"choices": [{"index": 0, "message": dict(self.message), "finish_reason": "stop"}]})
-        return self.inner.post(url, json=json)
+        reply = {"choices": [{"index": 0, "message": dict(self.message), "finish_reason": "stop"}]}
+        if self.usage is not None:
+            reply["usage"] = dict(self.usage)
+        return _Reply(reply)
 
 
 def run_kwargs(server, **overrides):
@@ -109,61 +111,45 @@ def test_collect_case_flow_and_requests(mock_server, conflict_case):
     with client_for(mock_server) as cl:
         out = cr.collect_case(cl, conflict_case, model="mock-model", group_size=3, temperature=0.7, max_tokens=999, top_p=0.9)
     assert out["case_id"] == "conflict-x" and out["stratum"] == "conflict"
-    assert out["model"] == "mock-model" and out["lookup_hit"] is True
+    assert out["model"] == "mock-model"
+    assert set(out) == {"case_id", "stratum", "prompt", "completions", "finish_reasons", "model", "chat_template_kwargs"}
     assert len(out["completions"]) == 3 and len(out["finish_reasons"]) == 3
     assert all(isinstance(c, str) for c in out["completions"])
-    p = out["prompt"]
-    assert [m["role"] for m in p] == ["user", "assistant", "tool"]
-    assert p[0]["content"] == conflict_case["messages"][0]["content"]
-    assert p[1]["content"] == "" and p[1]["tool_calls"][0]["function"]["name"] == "lookup"
-    assert p[2]["tool_call_id"] == p[1]["tool_calls"][0]["id"]
-    assert json.loads(p[2]["content"])["found"] is True
+    assert out["prompt"] == [{"role": "user", "content": conflict_case["messages"][0]["content"]}]
 
-    assert len(mock_server.requests) == 1 + 3
-    first = mock_server.lookups()
-    assert len(first) == 1
-    b = first[0]["body"]
-    assert b["tool_choice"] == {"type": "function", "function": {"name": "lookup"}}
-    assert b["temperature"] == 0 and b["max_tokens"] == 512 and b["model"] == "mock-model"
-    assert [m["role"] for m in b["messages"]] == ["user"]
-    assert b["tools"][0]["function"]["name"] == "lookup"
-
-    finals = mock_server.finals()
-    assert len(finals) == 3
-    for r in finals:
+    assert len(mock_server.requests) == 3
+    for r in mock_server.requests:
         b = r["body"]
+        assert b["messages"] == out["prompt"]
+        assert "tools" not in b and "tool_choice" not in b
         assert b.get("n", 1) == 1 and b["temperature"] == 0.7 and b["max_tokens"] == 999 and b["top_p"] == 0.9
-        assert [m["role"] for m in b["messages"]] == ["user", "assistant", "tool"]
-        assert b["tools"][0]["function"]["name"] == "lookup"
     # The mock server answers the k-th sample of a prompt with FINAL_VARIANTS[k], so request order shows here.
     assert out["completions"] == [variant() for variant in FINAL_VARIANTS[:3]]
     assert len(set(out["completions"])) == 3
     assert out["chat_template_kwargs"] == {"enable_thinking": False}
-    assert len({json.dumps(r["body"]["messages"], sort_keys=True) for r in finals}) == 1
 
 
 def test_every_request_asks_for_thinking_off(mock_server, conflict_case):
     with client_for(mock_server) as cl:
         cr.collect_case(cl, conflict_case, model="mock-model", group_size=2)
-    assert len(mock_server.requests) == 3
+    assert len(mock_server.requests) == 2
     for request in mock_server.requests:
         assert request["body"]["chat_template_kwargs"] == cr.THINKING_KWARGS == {"enable_thinking": False}
 
 
-def test_collect_case_unknown_id_records_miss(mock_server):
-    case = make_case("miss-1", "conflict", extra_doc="LOOKUP_UNKNOWN")
+def test_usage_is_recorded_beside_the_completions(mock_server, conflict_case):
+    usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
     with client_for(mock_server) as cl:
-        out = cr.collect_case(cl, case, model="m", group_size=2)
-    assert out["lookup_hit"] is False
-    assert json.loads(out["prompt"][2]["content"]) == {"found": False, "id": "does-not-exist", "error": "not_found"}
-    assert len(out["completions"]) == 2
+        out = cr.collect_case(CannedClient(cl, {"role": "assistant", "content": "FINAL"}, usage), conflict_case,
+                              model="m", group_size=2)
+    assert out["completions"] == ["FINAL", "FINAL"]
+    assert out["usage"] == [usage, usage]
 
 
-def test_collect_case_no_lookup_call_raises(mock_server):
-    case = make_case("nt-1", "conflict", extra_doc="NO_TOOL")
-    with client_for(mock_server) as cl, pytest.raises(cr.NoLookupCall):
-        cr.collect_case(cl, case, model="m", group_size=2)
-    assert mock_server.finals() == []
+def test_no_usage_key_when_the_server_reports_none(mock_server, conflict_case):
+    with client_for(mock_server) as cl:
+        out = cr.collect_case(cl, conflict_case, model="m", group_size=1)
+    assert "usage" not in out
 
 
 # ----------------------------------------------------------------------------- run
@@ -218,7 +204,7 @@ def test_run_resumes_partial_file(tmp_path, mock_server):
 def test_run_failure_isolation(tmp_path, mock_server):
     cp = tmp_path / "c.jsonl"
     write_jsonl(cp, [make_case("clean-0", "clean"), make_case("conflict-0", "conflict", extra_doc="FAIL_ME"),
-                     make_case("missing-0", "missing_evidence", extra_doc="NO_TOOL")])
+                     make_case("missing-0", "missing_evidence", extra_doc="FAIL_ME")])
     out = tmp_path / "r.jsonl"
     res = cr.run(cp, out, base_url=mock_server.base_url, model="m", revision="r1", n_cases=3, seed=0, group_size=2)
     assert res == {"selected": 3, "done_before": 0, "written": 1, "failed": 2}
@@ -252,15 +238,15 @@ def test_cli(tmp_path, mock_server):
     assert r.returncode == 0, r.stderr
     assert len(read_jsonl(out)) == 3
     assert all(q["headers"].get("Authorization") == "Bearer k123" for q in mock_server.requests)
-    assert {q["body"]["temperature"] for q in mock_server.finals()} == {0.5}
+    assert {q["body"]["temperature"] for q in mock_server.chat_requests()} == {0.5}
 
 
 # ------------------------------------------------------------------ the served boundary
 
-def test_reasoning_in_a_final_sample_records_the_case_as_failed(tmp_path, mock_server):
+def test_reasoning_in_a_sample_records_the_case_as_failed(tmp_path, mock_server):
     cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
     with client_for(mock_server) as cl:
-        res = cr.run(cp, out, **run_kwargs(mock_server, n_cases=1, client=FinalsClient(
+        res = cr.run(cp, out, **run_kwargs(mock_server, n_cases=1, client=CannedClient(
             cl, {"role": "assistant", "content": "answer", "reasoning_content": "hidden chain"})))
     assert res == {"selected": 1, "done_before": 0, "written": 0, "failed": 1}
     assert read_jsonl(out) == []
@@ -269,26 +255,17 @@ def test_reasoning_in_a_final_sample_records_the_case_as_failed(tmp_path, mock_s
     assert "reasoning_content" in errs[0]["error"]
 
 
-def test_reasoning_in_the_lookup_turn_records_the_case_as_failed(mock_server):
-    class LookupReasoning:
-        base_url = mock_server.base_url
-
-        def post(self, url, json=None):
-            if isinstance((json or {}).get("tool_choice"), dict):
-                return _Reply({"choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-                    "role": "assistant", "content": None, "reasoning": "thinking",
-                    "tool_calls": [{"id": "c1", "type": "function",
-                                    "function": {"name": "lookup", "arguments": '{"id": "r-1"}'}}]}}]})
-            raise AssertionError("no final sample may follow a rejected lookup turn")
-
-    with pytest.raises(RuntimeError, match="lookup"):
-        cr.collect_case(LookupReasoning(), make_case("rs-1", "clean"), model="m", group_size=1)
+@pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
+def test_reasoning_is_refused_whatever_the_field_name(mock_server, field):
+    with pytest.raises(RuntimeError, match=field):
+        cr.collect_case(CannedClient(client_for(mock_server), {"role": "assistant", "content": "x", field: "trace"}),
+                        make_case("rs-1", "clean"), model="m", group_size=1)
 
 
-def test_inline_think_block_in_a_final_records_the_case_as_failed(tmp_path, mock_server):
+def test_inline_think_block_in_a_sample_records_the_case_as_failed(tmp_path, mock_server):
     cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
     with client_for(mock_server) as cl:
-        res = cr.run(cp, out, **run_kwargs(mock_server, n_cases=1, client=FinalsClient(
+        res = cr.run(cp, out, **run_kwargs(mock_server, n_cases=1, client=CannedClient(
             cl, {"role": "assistant", "content": "<think>why</think> answer"})))
     assert res["written"] == 0 and res["failed"] == 1
     assert "<think>" in read_jsonl(str(out) + ".errors.jsonl")[0]["error"]
@@ -386,7 +363,7 @@ def test_manifest_binds_cases_prompts_and_settings(tmp_path, mock_server):
     assert (manifest["seed"], manifest["n_cases"], manifest["group_size"]) == (0, 3, 2)
     assert (manifest["temperature"], manifest["top_p"], manifest["max_tokens"]) == (0.6, 0.8, 77)
     assert manifest["chat_template_kwargs"] == {"enable_thinking": False}
-    assert manifest["tool_schema_sha256"] == cr._tool_schema_sha256()
+    assert "tool_schema_sha256" not in manifest and "packet_sha256" not in manifest
     assert rows[0]["chat_template_kwargs"] == {"enable_thinking": False}
 
 
@@ -515,14 +492,14 @@ def test_manifest_binds_revision_to_the_mounted_export(tmp_path, mock_server):
         cr.run(cp, out, **run_kwargs(mock_server, revision="ckpt-1", n_cases=1, model_dir=str(export)))
 
 
-def test_manifest_hashes_the_lookup_packet_including_its_date(tmp_path, mock_server):
+def test_a_case_record_changed_after_collection_is_refused(tmp_path, mock_server):
     cp, out = small_cases(tmp_path), tmp_path / "r.jsonl"
     cr.run(cp, out, **run_kwargs(mock_server, n_cases=1))
     rows = [json.loads(line) for line in cp.read_text(encoding="utf-8").splitlines()]
     for row in rows:
-        row["review_date"] = "2031-01-01"  # the tool answers with this date; the prompt text is unchanged
+        row["review_date"] = "2031-01-01"  # the prompt text is unchanged, so only the case file digest moves
     write_jsonl(cp, rows)
-    with pytest.raises(cr.ManifestMismatch, match="cases_sha256|packet_sha256"):
+    with pytest.raises(cr.ManifestMismatch, match="cases_sha256"):
         cr.run(cp, out, **run_kwargs(mock_server, n_cases=1))
 
 

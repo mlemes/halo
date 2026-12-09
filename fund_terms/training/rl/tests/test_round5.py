@@ -2,7 +2,7 @@
 """Astra round 5, RL: generation.json beside Halo's output dir (#1), edit facts compared on the enclosing source clause
 (#2, #3), linking auxiliaries before negation (#4), business vs calendar days (#5), an evidence window bounded by
 paragraph or table cell (#6), a restated percent keeps its unit (#7), a resume verifies the rollouts it appends to
-(#8), the tool schema checked at merge (#9)."""
+(#8), and a manifest carrying a tool schema is refused at merge (#9, the lookup turn is gone)."""
 import json
 import sys
 from decimal import Decimal
@@ -254,30 +254,23 @@ def test_an_interrupted_run_leaves_no_digest_so_a_resume_is_not_refused(tmp_path
     assert cr.run(cp, out, n_cases=3, **kw)["done_before"] == 1
 
 
-# ------------------------------------------------------------------ #9 tool schema at merge
+# ------------------------------------------------- #9 no tool schema is recorded or checked
 
 
-def test_production_merge_refuses_a_different_tool_schema(tmp_path, capsys):
+def test_a_rollout_manifest_carrying_a_tool_schema_digest_is_refused(tmp_path):
+    """The collector records no tool schema any more; a manifest that has one comes from the lookup-turn collector."""
     rp, cp, wp = _inputs(tmp_path)
     export = _export(tmp_path)
     _manifest(rp, cp, export, tool_schema_sha256="0" * 64)
-    out = tmp_path / "groups"
-    argv = _argv(rp, cp, wp, out, "--release-sums", str(_record(tmp_path, cp)), "--export-dir", str(export))
-    assert bg.main(argv) == 2 and "tool schema" in capsys.readouterr().err and not out.exists()
+    argv = _argv(rp, cp, wp, tmp_path / "groups", "--release-sums", str(_record(tmp_path, cp)), "--export-dir", str(export))
+    assert bg.main(argv) == 2
 
 
-def test_production_merge_requires_the_tool_schema_digest(tmp_path, capsys):
-    rp, cp, wp = _inputs(tmp_path)
-    export = _export(tmp_path)
-    _manifest(rp, cp, export, tool_schema_sha256=None)
-    out = tmp_path / "groups"
-    argv = _argv(rp, cp, wp, out, "--release-sums", str(_record(tmp_path, cp)), "--export-dir", str(export))
-    assert bg.main(argv) == 2 and "tool schema" in capsys.readouterr().err
-
-
-def test_production_merge_with_the_current_tool_schema_passes(tmp_path):
+def test_production_merge_passes_with_the_manifest_the_collector_writes(tmp_path):
     rp, cp, wp = _inputs(tmp_path)
     export = _export(tmp_path)
     _manifest(rp, cp, export)
+    manifest = json.loads(rp.with_name(rp.name + ".manifest.json").read_text(encoding="utf-8"))
+    assert "tool_schema_sha256" not in manifest
     argv = _argv(rp, cp, wp, tmp_path / "groups", "--release-sums", str(_record(tmp_path, cp)), "--export-dir", str(export))
     assert bg.main(argv) == 0

@@ -9,7 +9,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import build_groups  # noqa: E402
-from lookup_tool import TOOL_SCHEMA  # noqa: E402
 
 PROMPT = """[CONTEXTO REGULATÓRIO]
 # Ruleset t@2026-01-01
@@ -32,12 +31,18 @@ CONFLICT = {
 MISSING = {"type": "insufficient_information", "provision_ids": ["r-1"], "question": "Qual é a taxa?"}
 
 
+def prompt_for(case_id):
+    """The case prompt, with the case id in it so two cases never share a transcript."""
+    return f"{PROMPT}\n\n[c-9] Cláusula do caso {case_id}."
+
+
 def make_case(case_id, findings, overall):
     gold = {"overall": overall, "findings": findings}
     return {
         "id": case_id,
         "split": "train",
-        "messages": [{"role": "user", "content": PROMPT}, {"role": "assistant", "content": json.dumps(gold)}],
+        "messages": [{"role": "user", "content": prompt_for(case_id)},
+                     {"role": "assistant", "content": json.dumps(gold)}],
     }
 
 
@@ -52,18 +57,13 @@ CASES = [
 
 
 def history(case_id="c-clean"):
-    # The tool reply differs per case so two cases with the same case prompt still have distinct
-    # transcripts; the first user message stays the case prompt the train-only check compares.
-    return [
-        {"role": "user", "content": PROMPT},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": "{\"id\": \"r-1\"}"}}]},
-        {"role": "tool", "tool_call_id": "call-1", "content": json.dumps({"case_id": case_id})},
-    ]
+    """The one user message a rollout carries: the case prompt, as the SFT run and the eval send it."""
+    return [{"role": "user", "content": prompt_for(case_id)}]
 
 
 def rollout(case_id, finals):
     return {"case_id": case_id, "stratum": "clean", "prompt": history(case_id), "completions": finals,
-            "finish_reasons": ["stop"] * len(finals), "lookup_hit": True, "model": "m"}
+            "finish_reasons": ["stop"] * len(finals), "model": "m"}
 
 
 def wc_row(case_id, finals, rewards):
@@ -73,9 +73,8 @@ def wc_row(case_id, finals, rewards):
 
 def test_prepare_wraps_completions():
     rows = build_groups.to_unscored_rows([rollout("c-clean", ["a", "b"])])
-    assert rows == [{"case_id": "c-clean", "prompt": history(),
-                     "completions": [[{"role": "assistant", "content": "a"}], [{"role": "assistant", "content": "b"}]],
-                     "tools": [TOOL_SCHEMA]}]
+    assert rows == [{"case_id": "c-clean", "prompt": history("c-clean"),
+                     "completions": [[{"role": "assistant", "content": "a"}], [{"role": "assistant", "content": "b"}]]}]
 
 
 def test_merge_prices_both_arms():
@@ -85,8 +84,8 @@ def test_merge_prices_both_arms():
           wc_row("c-conflict", rollouts[1]["completions"], [1.0] * 4)]
     arm_a, arm_b, report = build_groups.merge(rollouts, CASES, wc)
 
-    assert [set(row) for row in arm_a] == [{"prompt", "completions", "rewards", "tools"}] * 2
-    assert all(row["tools"] == [TOOL_SCHEMA] for row in arm_a + arm_b)
+    assert [set(row) for row in arm_a] == [{"prompt", "completions", "rewards"}] * 2
+    assert [set(row) for row in arm_b] == [{"prompt", "completions", "rewards"}] * 2
     assert arm_a[0]["completions"] == [[{"role": "assistant", "content": raw([], "approvable")}]] * 4
     assert arm_a[0]["rewards"] == [1.0] * 4
     assert arm_b[0]["rewards"] == [1.0, 1 / 3, 2 / 3, 0.0]
@@ -178,6 +177,5 @@ def test_cli_round_trip(tmp_path, capsys):
     assert report["kept"] == 1
     for name in ("arm_a.jsonl", "arm_b.jsonl"):
         rows = [json.loads(line) for line in (out_dir / name).read_text(encoding="utf-8").splitlines() if line]
-        assert len(rows) == 1 and set(rows[0]) == {"prompt", "completions", "rewards", "tools"}
-        assert rows[0]["tools"] == [TOOL_SCHEMA]
+        assert len(rows) == 1 and set(rows[0]) == {"prompt", "completions", "rewards"}
     assert capsys.readouterr().out.strip().startswith("{")

@@ -5,7 +5,6 @@ ImportError at collection of the test files, never as a broken fixture.
 """
 import json
 import math
-import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -116,22 +115,9 @@ def read_jsonl(path):
     return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
 
 
-def tool_reply(rule_id="r-1", found=True):
-    if found:
-        return json.dumps({"found": True, "id": rule_id, "kind": "rule", "text": "Rule text",
-                           "source": "# Ruleset rs-1", "date": "2024-05-01"})
-    return json.dumps({"found": False, "id": rule_id, "error": "not_found"})
-
-
-def history_for(case, rule_id="r-1", found=True):
-    """The 3-message prompt a rollout carries, built by hand (no implementation import)."""
-    return [
-        {"role": "user", "content": case["messages"][0]["content"]},
-        {"role": "assistant", "content": "", "tool_calls": [{
-            "id": "call_1", "type": "function",
-            "function": {"name": "lookup", "arguments": json.dumps({"id": rule_id})}}]},
-        {"role": "tool", "tool_call_id": "call_1", "content": tool_reply(rule_id, found)},
-    ]
+def history_for(case):
+    """The one-message prompt a rollout carries, built by hand (no implementation import)."""
+    return [{"role": "user", "content": case["messages"][0]["content"]}]
 
 
 def fenced(obj):
@@ -147,11 +133,11 @@ def wrong_overall_final():
     return fenced({"overall": "not_approvable", "findings": []})
 
 
-def make_rollout(case, finals, stratum=None, hit=True):
+def make_rollout(case, finals, stratum=None):
     return {
         "case_id": case["id"], "stratum": stratum or "clean",
         "prompt": history_for(case), "completions": list(finals),
-        "finish_reasons": ["stop"] * len(finals), "lookup_hit": hit, "model": "mock-model",
+        "finish_reasons": ["stop"] * len(finals), "model": "mock-model",
     }
 
 
@@ -190,11 +176,8 @@ class MockServer:
     def base_url(self):
         return f"http://127.0.0.1:{self.httpd.server_address[1]}/v1"
 
-    def lookups(self):
-        return [r for r in self.requests if isinstance(r["body"].get("tool_choice"), dict)]
-
-    def finals(self):
-        return [r for r in self.requests if r["body"].get("tool_choice") == "none"]
+    def chat_requests(self):
+        return [r for r in self.requests if r["path"].rstrip("/").endswith("/chat/completions")]
 
 
 def _make_handler(server):
@@ -219,20 +202,6 @@ def _make_handler(server):
             user = next((m["content"] for m in body["messages"] if m["role"] == "user"), "")
             if "FAIL_ME" in user:
                 return self._send(500, {"error": "boom"})
-            tc = body.get("tool_choice")
-            if isinstance(tc, dict):
-                if "NO_TOOL" in user:
-                    msg = {"role": "assistant", "content": "no tool for you"}
-                    return self._send(200, {"choices": [{"index": 0, "message": msg, "finish_reason": "stop"}]})
-                if "LOOKUP_UNKNOWN" in user:
-                    rid = "does-not-exist"
-                else:
-                    m = re.search(r"\[(r-\d+)\]", user)
-                    rid = m.group(1) if m else "r-1"
-                msg = {"role": "assistant", "content": None, "tool_calls": [{
-                    "id": "call_abc", "type": "function",
-                    "function": {"name": "lookup", "arguments": json.dumps({"id": rid})}}]}
-                return self._send(200, {"choices": [{"index": 0, "message": msg, "finish_reason": "tool_calls"}]})
             with server.lock:
                 k = server.counters.get(user, 0)
                 server.counters[user] = k + 1

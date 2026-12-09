@@ -8,19 +8,18 @@ import pytest
 
 import build_groups as bg
 from conftest import RL_DIR, good_final, history_for, make_case, make_rollout, wc_row, write_jsonl, wrong_overall_final
-from lookup_tool import TOOL_SCHEMA
 
 G = 4
 
 
-def word_counter(messages, tools):
-    """A cheap stand-in for a chat-template tokenizer: words in the rendered messages and tools."""
-    return len(json.dumps([messages, tools]).split())
+def word_counter(messages):
+    """A cheap stand-in for a chat-template tokenizer: words in the rendered messages."""
+    return len(json.dumps(messages).split())
 
 
-def word_measurer(prompt, finals, tools):
+def word_measurer(prompt, finals):
     """A stand-in for ``build_groups.halo_measurer``: ``(prompt tokens, [completion tokens])``."""
-    return word_counter(prompt, tools), [len(final.split()) for final in finals]
+    return word_counter(prompt), [len(final.split()) for final in finals]
 
 
 def priced(rollout):
@@ -33,28 +32,28 @@ def one_case(case_id="c-0", kind="clean", split="train", extra_doc=""):
     return case, rollout
 
 
-# ------------------------------------------------------------------ #7 tool schema
+# --------------------------------------------------- #7 no tool column anywhere
 
 
-def test_tool_schema_travels_with_prepared_and_arm_rows():
-    case, rollout = one_case("tools-0")
+def test_no_row_carries_a_tool_column():
+    case, rollout = one_case("no-tools-0")
     prepared = bg.to_unscored_rows([rollout])
-    assert prepared[0]["tools"] == [TOOL_SCHEMA]
+    assert prepared[0] == {"case_id": "no-tools-0", "prompt": rollout["prompt"],
+                           "completions": prepared[0]["completions"]}
+    assert "tools" not in prepared[0]
 
     arm_a, arm_b, report = bg.merge([rollout], [case], [priced(rollout)])
     assert report["kept"] == 1
     for row in arm_a + arm_b:
-        assert set(row) == {"prompt", "completions", "rewards", "tools"}
-        assert row["tools"] == [TOOL_SCHEMA]
-    assert arm_a[0]["tools"] == arm_b[0]["tools"]
+        assert set(row) == {"prompt", "completions", "rewards"}
 
 
 # ------------------------------------------------------- #13 transcript matching
 
 
-def test_wc_row_from_another_lookup_history_is_not_used():
+def test_wc_row_from_another_prompt_is_not_used():
     case, rollout = one_case("history-0")
-    other_prompt = history_for(case, rule_id="r-2")
+    other_prompt = [{"role": "user", "content": history_for(case)[0]["content"] + "\nextra"}]
     completions = [[{"role": "assistant", "content": text}] for text in rollout["completions"]]
     stale = wc_row({"case_id": case["id"], "prompt": other_prompt, "completions": completions}, [1.0] * G)
 
@@ -182,8 +181,8 @@ def test_overlength_groups_drop_from_both_arms_and_are_reported():
     short_case, short_rollout = one_case("len-short-0")
     long_case, long_rollout = one_case("len-long-0", extra_doc=" ".join(["padding"] * 300))
     wc = [priced(short_rollout), priced(long_rollout)]
-    short_tokens = word_counter(short_rollout["prompt"], [TOOL_SCHEMA])
-    long_tokens = word_counter(long_rollout["prompt"], [TOOL_SCHEMA])
+    short_tokens = word_counter(short_rollout["prompt"])
+    long_tokens = word_counter(long_rollout["prompt"])
     assert long_tokens > short_tokens + 1
     cap = short_tokens + 1
 
@@ -324,3 +323,11 @@ def test_cli_drop_equal_groups_flag_drops_the_all_equal_group_and_is_recorded(tm
     assert bg.main([*base, "--out-dir", str(tmp_path / "dropped"), "--drop-equal-groups"]) == 1
     failed = json.loads((tmp_path / "dropped.report.failed.json").read_text())
     assert failed["drop_equal_groups"] is True and failed["dropped"]["equal_both"] == 1
+
+
+def test_a_multi_turn_history_is_refused_as_prompt_mismatch():
+    case, rollout = one_case("multi-turn-0")
+    rollout["prompt"] = rollout["prompt"] + [{"role": "assistant", "content": "a lookup call"},
+                                             {"role": "tool", "content": "{\"found\": false}"}]
+    _, _, report = bg.merge([rollout], [case], [priced(rollout)])
+    assert report["kept"] == 0 and report["dropped"]["prompt_mismatch"] == 1

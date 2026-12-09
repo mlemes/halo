@@ -15,8 +15,8 @@ rewards:
 """
 
 
-def row(case_id, finals, rewards=None, lookup="r-1", **extra):
-    prompt = [{"role": "user", "content": case_id}, {"role": "tool", "content": lookup}]
+def row(case_id, finals, rewards=None, note="r-1", **extra):
+    prompt = [{"role": "user", "content": f"{case_id} {note}"}]
     out = {"case_id": case_id, "prompt": prompt, "completions": [[{"role": "assistant", "content": f}] for f in finals]}
     if rewards is not None:
         out["rewards"] = rewards
@@ -66,10 +66,10 @@ def test_other_policy_config_never_reuses_scores(tmp_path):
     assert wc.split_unresolved([row("a", ["x"])], cache, "rewards: [p1]") != []
 
 
-def test_same_case_other_lookup_history_is_a_different_key(tmp_path):
+def test_same_case_other_prompt_is_a_different_key(tmp_path):
     cache = {}
-    wc.absorb(tmp_path / "c.jsonl", [row("a", ["x"], [1.0], lookup="r-1")], cache, CFG)
-    assert wc.split_unresolved([row("a", ["x"], lookup="r-2")], cache, CFG)
+    wc.absorb(tmp_path / "c.jsonl", [row("a", ["x"], [1.0], note="r-1")], cache, CFG)
+    assert wc.split_unresolved([row("a", ["x"], note="r-2")], cache, CFG)
 
 
 def test_bad_rewards_not_cached(tmp_path):
@@ -97,9 +97,9 @@ def test_shipped_template_is_refused_until_filled():
     with pytest.raises(SystemExit):
         wc.check_policy_config(template, 3, active_policies=3)
     filled = template.replace("ENVIRONMENT_ID_PLACEHOLDER", "env_8f3a").replace(
-        "[POLICY_ID_INVENTED_CLAUSE, POLICY_ID_LOOKUP_MISS, POLICY_ID_UNRESOLVED_FACT]", "[p1, p2, p3]"
+        "[POLICY_ID_INVENTED_CLAUSE, POLICY_ID_UNRESOLVED_FACT]", "[p1, p2]"
     )
-    wc.check_policy_config(filled, 3, active_policies=3)
+    wc.check_policy_config(filled, 2, active_policies=2)
 
 
 def test_policy_count_and_active_confirmation():

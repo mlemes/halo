@@ -13,10 +13,29 @@ SOURCE = Path(modal_app.__file__).read_text(encoding="utf-8")
 def test_cpu_scoring_image_is_the_released_halo_image_without_a_pip_install():
     assert "halo_cpu_image = modal.Image.from_registry(TRAIN_IMAGE)" in SOURCE
     assert modal_app.TRAIN_IMAGE == (
-        "public.ecr.aws/whitecircle/halo@sha256:aaeab65bf047504335f83964f88e41575e0d7d4b7e3562392b68f297701425c5"
+        "public.ecr.aws/whitecircle/halo@sha256:828187917641e74394a435d907de31fb69a8d3d579dc8cf974fc009e16f4040c"
     )
     code = re.sub(r'""".*?"""|#[^\n]*', "", SOURCE, flags=re.S)
     assert "debian_slim" not in code and "pip install -e" not in code
+
+
+def test_train_runs_on_eight_b200s_and_rollouts_on_one_h100():
+    assert 'gpu="B200:8"' in SOURCE and 'gpu="H100"' in SOURCE
+    assert modal_app.TRAIN_GPUS == 8
+
+
+def test_the_vllm_flags_are_the_evals_and_carry_no_tool_parser():
+    flags = modal_app.VLLM_COMMAND
+    assert "--max-model-len" in flags and "262144" in flags and "--enable-prefix-caching" in flags
+    assert "--reasoning-parser" in flags and "nemotron_v3" in flags and "--trust-remote-code" in flags
+    assert not {"--enable-auto-tool-choice", "--tool-call-parser", "--tensor-parallel-size"} & set(flags)
+
+
+def test_the_score_step_expects_the_two_policies_by_default():
+    import inspect
+
+    assert inspect.signature(modal_app.score._raw_f_).parameters["expected_policies"].default == 2
+    assert "policies: int = 2" in SOURCE
 
 
 def test_rollouts_use_the_public_halo_vllm_image_without_a_pip_install():
@@ -161,3 +180,12 @@ def test_score_drops_groups_equal_in_both_arms():
 
     body = inspect.getsource(modal_app.score._raw_f_)
     assert '"--drop-equal-groups"' in body
+
+
+def test_the_memory_test_can_keep_equal_reward_groups():
+    import inspect
+
+    body = inspect.getsource(modal_app.score._raw_f_)
+    assert "keep_equal_groups" in body and '"--drop-equal-groups"' in body
+    main_src = inspect.getsource(inspect.getmodule(modal_app.score._raw_f_)).split("def main(", 1)[1]
+    assert "keep_equal_groups: bool = False" in main_src.split(") -> None:", 1)[0]

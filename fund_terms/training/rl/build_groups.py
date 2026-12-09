@@ -18,7 +18,6 @@ from pathlib import Path
 
 import _paths  # noqa: F401
 from collect_rollouts import STRATA, read_jsonl, stratum
-from lookup_tool import TOOL_SCHEMA
 from task_score import case_gold, case_prompt, task_score_safe
 from transcripts import transcript_hash
 
@@ -36,8 +35,6 @@ DROP_REASONS = (
     "overlength_completion",
     "equal_both",
 )
-# The arm configs read the rows' tool schema from this column (``tools_field: tools``); the measurer renders with it.
-TOOLS_FIELD = "tools"
 FAKE_FRACTIONS = (0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0)
 
 
@@ -74,15 +71,14 @@ def _valid_rewards(rewards, group_size: int) -> bool:
 def to_unscored_rows(rollouts) -> list[dict]:
     """Rollouts as the rows ``halo run score-offline-grpo`` reads: prompt and message completions.
 
-    The tool schema travels with every row: the prompts were served with it, so the training render
-    must expose the same tools (``tools_field: tools`` in the GRPO config).
+    A row carries no tools column: the prompt is the one user message the SFT run and the eval send, and no sample was
+    served with a tool schema.
     """
     return [
         {
             "case_id": rollout.get("case_id"),
             "prompt": rollout["prompt"],
             "completions": [[{"role": "assistant", "content": final}] for final in rollout.get("completions") or []],
-            "tools": [TOOL_SCHEMA],
         }
         for rollout in _rows(rollouts)
     ]
@@ -144,7 +140,7 @@ def _case_reason(rollout: dict, cases_by_id: dict, case_counts: Counter) -> tupl
     if case.get("split") != "train":
         return "not_train", None
     prompt = rollout.get("prompt") or []
-    first = prompt[0] if prompt else None
+    first = prompt[0] if len(prompt) == 1 else None  # single-turn only: a longer history (e.g. a lookup turn) is refused
     if not isinstance(first, dict) or first.get("role") != "user" or first.get("content") != case_prompt(case):
         return "prompt_mismatch", None
     return None, case
@@ -160,14 +156,14 @@ def file_sha256(path) -> str:
 
 
 def halo_measurer(path: str):
-    """A measurer that counts what Halo trains on: ``measure(prompt, finals, tools) -> (prompt_tokens,
+    """A measurer that counts what Halo trains on: ``measure(prompt, finals) -> (prompt_tokens,
     [completion_tokens])``.
 
-    It runs the offline-GRPO row path itself: ``render_chat_template`` with the row's tools (no generation prompt,
-    as ``scripts/training/grpo/offline.py`` renders), each completion cut off as ``render(prompt + completion)``
-    minus ``render(prompt)``, then ``tokenize_prompt_completions`` with no caps (so a length is the full one) and the
-    model's end-of-turn ids (a completion with no terminator gets its EOS, which Halo trains on). ``transformers``
-    and ``halo`` are imported only for a measured run.
+    It runs the offline-GRPO row path itself: ``render_chat_template`` with an empty tool list (the rows carry none,
+    and no generation prompt, as ``scripts/training/grpo/offline.py`` renders), each completion cut off as
+    ``render(prompt + completion)`` minus ``render(prompt)``, then ``tokenize_prompt_completions`` with no caps (so a
+    length is the full one) and the model's end-of-turn ids (a completion with no terminator gets its EOS, which Halo
+    trains on). ``transformers`` and ``halo`` are imported only for a measured run.
     """
     from transformers import AutoConfig, AutoTokenizer, GenerationConfig
 
@@ -183,8 +179,8 @@ def halo_measurer(path: str):
         generation_config = None
     eos = resolve_eos_token_ids(tokenizer, AutoConfig.from_pretrained(path), generation_config)
 
-    def measure(prompt: list[dict], finals: list[str], tools: list[dict]) -> tuple[int, list[int]]:
-        kwargs = chat_template_kwargs({TOOLS_FIELD: tools}, False, TOOLS_FIELD, None)
+    def measure(prompt: list[dict], finals: list[str]) -> tuple[int, list[int]]:
+        kwargs = chat_template_kwargs({"tools": []}, False, "tools", None)
         prompt_text, completion_texts = render_prompt_completions(
             partial(render_chat_template, tokenizer, **kwargs),
             prompt,
@@ -267,7 +263,7 @@ def merge(
                 reason = "bad_reward"
         prompt_tokens, completion_lengths = 0, []
         if reason is None and measure:
-            prompt_tokens, completion_lengths = measurer(rollout["prompt"], finals, [TOOL_SCHEMA])
+            prompt_tokens, completion_lengths = measurer(rollout["prompt"], finals)
             if max_prompt_tokens is not None and prompt_tokens > max_prompt_tokens:
                 reason = "overlength"
             elif max_completion_tokens is not None and max(completion_lengths, default=0) > max_completion_tokens:
@@ -284,10 +280,8 @@ def merge(
             continue
         scoring_errors += sum(failed for _, failed in scored)
         completions = [[{"role": "assistant", "content": final}] for final in finals]
-        arm_a.append({"prompt": rollout["prompt"], "completions": completions, "rewards": rewards_a,
-                      "tools": [TOOL_SCHEMA]})
-        arm_b.append({"prompt": rollout["prompt"], "completions": completions, "rewards": rewards_b,
-                      "tools": [TOOL_SCHEMA]})
+        arm_a.append({"prompt": rollout["prompt"], "completions": completions, "rewards": rewards_a})
+        arm_b.append({"prompt": rollout["prompt"], "completions": completions, "rewards": rewards_b})
         by_stratum[stratum(case)] += 1
         for arm, rewards in (("arm_a", rewards_a), ("arm_b", rewards_b)):
             totals[arm] += sum(rewards)
@@ -405,6 +399,8 @@ def _verify_inputs(args) -> tuple[str, dict | None, str | None]:
     manifest = None
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if "tool_schema_sha256" in manifest:
+            return actual, None, "the rollouts were collected with the lookup tool turn; recollect them single-turn"
         if manifest.get("cases_sha256") != actual:
             return actual, None, f"the rollouts were collected from cases {manifest.get('cases_sha256')}, not {actual}"
     elif not args.allow_unverified:
@@ -414,20 +410,8 @@ def _verify_inputs(args) -> tuple[str, dict | None, str | None]:
             return actual, None, "the rollout manifest records no revision or export digest (collect with --model-dir)"
         if not (manifest or {}).get("rollouts_sha256"):
             return actual, None, "the rollout manifest records no rollouts_sha256 (recollect or resume with this collector)"
-        if not (manifest or {}).get("tool_schema_sha256"):
-            return actual, None, "the rollout manifest records no tool schema digest, tool_schema_sha256 (recollect or resume with this collector)"
         if not args.export_dir:
             return actual, None, "pass --export-dir, the served export, so its digest can be checked against the manifest"
-    schema = (manifest or {}).get("tool_schema_sha256")
-    if schema:
-        from collect_rollouts import _tool_schema_sha256
-
-        current = _tool_schema_sha256()
-        if schema != current:
-            return actual, None, (
-                f"the rollouts were collected with tool schema {schema}, not the current TOOL_SCHEMA {current}: the "
-                "arm files would train on a different tool definition than the rollouts were sampled with"
-            )
     recorded = (manifest or {}).get("rollouts_sha256")
     if recorded:
         from collect_rollouts import rollouts_digest
