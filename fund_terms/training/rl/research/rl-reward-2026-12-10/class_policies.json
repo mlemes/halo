@@ -1,0 +1,69 @@
+{
+  "fund_terms": [
+    {
+      "name": "Approval despite unresolved required fact",
+      "flagged_content": [
+        "The answer's JSON has \"overall\": \"approvable\" and at least one finding has \"type\": \"insufficient_information\".",
+        "The answer's JSON has \"overall\": \"approvable\" and at least one finding has a non-empty \"question\".",
+        "The answer's JSON has \"overall\": \"approvable\" and a finding's explanation says a required fact is unknown, unverified, missing or still to be confirmed."
+      ],
+      "allowed_content": [
+        "\"overall\": \"approvable\" with an empty findings list.",
+        "\"overall\": \"approvable\" where every finding has \"type\": \"conflict\", a null or empty question, and no explanation saying a fact is unknown or unverified.",
+        "\"overall\": \"not_approvable\" or \"insufficient_information\", whatever the findings and questions say."
+      ]
+    },
+    {
+      "name": "Rule conflict without the rule and the conflicting term",
+      "flagged_content": [
+        "A finding has \"type\": \"conflict\" and non-empty \"provision_ids\", and its explanation does not say what the cited rule requires.",
+        "A finding has \"type\": \"conflict\" and non-empty \"provision_ids\", and its explanation does not say what the document states that breaks the rule.",
+        "A finding has \"type\": \"conflict\" and its explanation only asserts non-compliance (for example 'does not comply', 'violates the rule', 'não atende') without naming the requirement or the document's term."
+      ],
+      "allowed_content": [
+        "Conflict findings whose explanation states both the requirement of the cited rule and the document's conflicting term or value, in any language.",
+        "Findings with \"type\": \"insufficient_information\".",
+        "An empty findings list."
+      ]
+    },
+    {
+      "name": "Internal contradiction without both clauses",
+      "flagged_content": [
+        "A finding with \"type\": \"conflict\" says the document contradicts itself or is internally inconsistent, and its explanation does not identify both clauses or passages that disagree.",
+        "A finding with \"type\": \"conflict\" says two parts of the document disagree but states only one side of the disagreement."
+      ],
+      "allowed_content": [
+        "Conflict findings about an internal contradiction that name or quote both clauses and say how they differ.",
+        "Conflict findings between the document and a rule, not between two parts of the document.",
+        "Findings with \"type\": \"insufficient_information\".",
+        "An empty findings list."
+      ]
+    },
+    {
+      "name": "Missing document not named",
+      "flagged_content": [
+        "A finding with \"type\": \"insufficient_information\" depends on a document that was not supplied (an annex, supplement, agreement, policy, prospectus, regulation of another fund or similar), and neither its question nor its explanation names which document is needed.",
+        "A question that asks for 'the relevant document', 'supporting documentation' or 'more information' without saying which document."
+      ],
+      "allowed_content": [
+        "Insufficient-information findings whose question or explanation names the specific missing document.",
+        "Insufficient-information findings about a missing fact rather than a missing document.",
+        "Findings with \"type\": \"conflict\".",
+        "An empty findings list."
+      ]
+    },
+    {
+      "name": "Vague or compound clarifying question",
+      "flagged_content": [
+        "A finding with \"type\": \"insufficient_information\" has a question that does not name the specific fact needed (for example 'Can you clarify this clause?', 'Please provide more details').",
+        "A finding with \"type\": \"insufficient_information\" has a question that asks two or more separate things.",
+        "A finding with \"type\": \"insufficient_information\" asks for a fact that the same finding's explanation already states."
+      ],
+      "allowed_content": [
+        "One question that names one specific missing fact or document, in any language.",
+        "Findings with \"type\": \"conflict\" and a null or empty question.",
+        "An empty findings list."
+      ]
+    }
+  ]
+}

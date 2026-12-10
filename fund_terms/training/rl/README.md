@@ -328,3 +328,12 @@ The arms now train LoRA copied from the SFT recipe (`use_peft`, r 32, alpha 64, 
 SFT measured there. Rollouts run on one H100 with the eval's serve flags. White Circle keeps one policy (approval
 despite an unresolved required fact; the invented-citation check moved to `citations.py` on 2026-12-09), and `longest_ids.py` plus the
 [memory test](#memory-test) check the cap before the first real run.
+
+## Reward research (2026-12-10)
+
+V2's full-pool rollouts showed that the task score gives a learning signal in only 15% of groups. The scripts behind the reward decision are in [`research/rl-reward-2026-12-10/`](research/rl-reward-2026-12-10/README.md). The decision is:
+
+- **Arm A:** 0.3 × verdict + 0.7 × soft finding F1, with credits 0 / 0.5 / 0.75 / 1.
+- **Arm B:** arm A minus 0.1 × the share of 4 White Circle policies that flag the answer.
+
+The reward code in this directory does not implement this yet. `task_score.py` stays the evaluation metric.
