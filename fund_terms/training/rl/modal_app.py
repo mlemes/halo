@@ -5,7 +5,7 @@ The app is a deployment sketch for the `ft-rl` Volume: nothing here is run by th
 `python -m py_compile fund_terms/training/rl/modal_app.py` has been run against it. Launch it with `modal run`:
 
     modal run fund_terms/training/rl/modal_app.py --step rollouts --pilot
-    modal run fund_terms/training/rl/modal_app.py --step score --pilot --policies 2
+    modal run fund_terms/training/rl/modal_app.py --step score --pilot --policies 1
     modal run fund_terms/training/rl/modal_app.py --step train --arm both --pilot
 
 Steps:
@@ -13,9 +13,8 @@ Steps:
             `collect_rollouts.py` against http://127.0.0.1:8000/v1 and writes one JSONL of completion groups: four
             single-turn answers per case, no tool call and no tool schema.
   score     CPU. `build_groups.py prepare`, then one `scripts/before_training/score_offline_grpo.py` call per
-            policy with its own prompt view (`config/score_wc_invented.yaml` over the compact view and
-            `config/score_wc_unresolved.yaml` over the answer alone), then `build_groups.py merge`, which writes
-            arm_a.jsonl and arm_b.jsonl with the two arms' `rewards`.
+            policy with its own prompt view (`config/score_wc_unresolved.yaml` over the answer alone), then
+            `build_groups.py merge`, which writes arm_a.jsonl and arm_b.jsonl with the two arms' `rewards`.
   train     B200:8 on the blackwell-1.3.0 image (the image SFT V2 trained on). One
             `torchrun --nproc_per_node=8 scripts/training/grpo/offline.py` per arm, with EP=8 and the SFT run's LoRA
             layout as the arm configs set them. A 92,160-token prompt cap (98,304 with the 6,144 completion) is the
@@ -72,10 +71,9 @@ ROLLOUT_MAX_TOKENS = 6144
 TEMPERATURE = 1.0
 SCORE_BATCH = 32  # histories per scorer call; a failed call loses at most one batch
 
-# One White Circle call per policy, in this order: (artifact name, config file, wc_views view). The invented-clause
-# policy judges the document against an index of provision IDs; the unresolved-fact policy judges the answer alone.
+# One White Circle call per policy, in this order: (artifact name, config file, wc_views view). The unresolved-fact
+# policy judges the answer alone.
 WC_POLICY_VIEWS = (
-    ("invented", "score_wc_invented.yaml", "compact"),
     ("unresolved", "score_wc_unresolved.yaml", "answer_only"),
 )
 
@@ -238,14 +236,14 @@ def score(
     tag: str,
     cases_sha256: str,
     active_policies: int,
-    expected_policies: int = 2,
+    expected_policies: int = 1,
     group_size: int = GROUP_SIZE,
     keep_equal_groups: bool = False,
 ) -> str:
     """Prepare the groups, score each policy through its own view, and merge the arms.
 
     Each policy is scored in its own White Circle call over the input view that judges it best (`wc_views.py`): the
-    invented-clause policy reads a compact prompt and the unresolved-fact policy reads the answer alone. The scorer
+    unresolved-fact policy reads the answer alone. The scorer
     rewrites its output file, so each policy runs on the rows with no cached score only; every resolved row is folded
     into that policy's cache, keyed by transcript hash, config and view version (see wc_cache.py). `combine` averages
     the per-policy rewards back onto the original completions. The merge counts the prompt tokens with the V2 tokenizer
@@ -504,7 +502,7 @@ def main(
     group_size: int = 0,
     tag: str = "",
     cases: str = CASES_FILE,
-    policies: int = 2,
+    policies: int = 1,
     revision: str = "",
     cases_sha256: str = "",
     active_policies: int = -1,

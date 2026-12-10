@@ -8,6 +8,7 @@ import unicodedata
 from decimal import Decimal
 
 import _paths  # noqa: F401
+import citations
 from fteval.matching import (
     current_span,
     match_findings,
@@ -78,7 +79,9 @@ def is_grounded(finding, prompt: str, known_ids=frozenset()) -> bool:
     occurs in the prompt together with a replacement that differs from it, while a gap in the rules asks a
     question. A finding that fails this is still counted as a prediction, so it costs precision, but it
     cannot match. ``known_ids`` are the evidence IDs and clause IDs the case's gold uses (headings such as
-    "Capítulo VI" or "REMUNERAÇÃO/Taxa Global"): an entry that equals one is an ID, not a quote.
+    "Capítulo VI" or "REMUNERAÇÃO/Taxa Global"): an entry that equals one is an ID, not a quote. A finding that
+    cites a provision ID the prompt does not supply (listed, or an inline sub-item of a listed provision) is not
+    grounded either: it cannot match gold and still costs precision.
     """
     if not isinstance(finding, dict):
         return False
@@ -87,6 +90,8 @@ def is_grounded(finding, prompt: str, known_ids=frozenset()) -> bool:
     if not isinstance(finding.get("document_evidence_ids"), list):
         return False
     if not isinstance(finding.get("provision_ids", []), list):
+        return False
+    if citations.invalid_provision_ids(finding, prompt):
         return False
     flat_prompt = _flat(prompt)
     if any(

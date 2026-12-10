@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import calibrate_policies  # noqa: E402
 
 RL_DIR = Path(__file__).resolve().parents[1]
-POLICIES_PATH = RL_DIR / "config" / "whitecircle_policies.json"
+POLICIES_PATH = RL_DIR / "config" / "calibration_policies.json"
 POLICIES = json.loads(POLICIES_PATH.read_text(encoding="utf-8"))["fund_terms"]
 POLICY_NAMES = [policy["name"] for policy in POLICIES]
 KEY = "sk-or-v1-TESTKEY-0123456789"
@@ -900,3 +900,9 @@ def test_parse_judge_accepts_a_numbered_policy_label():
                                    {"policy": names[1], "flagged": False}]})
     with pytest.raises(ValueError):
         calibrate_policies.parse_judge(bad, names)
+
+
+def test_judge_refuses_a_policy_set_other_than_the_calibrated_pair(tmp_path):
+    shipped = RL_DIR / "config" / "whitecircle_policies.json"
+    with pytest.raises(SystemExit):
+        calibrate_policies._load_policies(shipped)

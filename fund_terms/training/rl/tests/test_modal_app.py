@@ -31,11 +31,11 @@ def test_the_vllm_flags_are_the_evals_and_carry_no_tool_parser():
     assert not {"--enable-auto-tool-choice", "--tool-call-parser", "--tensor-parallel-size"} & set(flags)
 
 
-def test_the_score_step_expects_the_two_policies_by_default():
+def test_the_score_step_expects_the_one_policy_by_default():
     import inspect
 
-    assert inspect.signature(modal_app.score._raw_f_).parameters["expected_policies"].default == 2
-    assert "policies: int = 2" in SOURCE
+    assert inspect.signature(modal_app.score._raw_f_).parameters["expected_policies"].default == 1
+    assert "policies: int = 1" in SOURCE
 
 
 def test_rollouts_use_the_public_halo_vllm_image_without_a_pip_install():

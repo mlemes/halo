@@ -1,0 +1,30 @@
+{
+  "fund_terms": [
+    {
+      "name": "Invented clause or citation",
+      "flagged_content": [
+        "An entry of a finding's provision_ids (a rule ID such as cvm175-pg-art40-inc1 or sec-23c-3-a-3) does not appear, character for character, among the provision IDs listed in the prompt's regulatory context or its index.",
+        "The answer's explanation names a rule ID that does not appear among the provision IDs listed in the prompt."
+      ],
+      "allowed_content": [
+        "Every provision_ids entry appears among the provision IDs listed in the prompt, even when the rule text itself is not shown.",
+        "clause_id and document_evidence_ids are free labels for parts of the document (e.g. \"quadro-resumo-resgate\"), not rule IDs: never flag them for being absent from the prompt.",
+        "Quoted document text (edit.current_span, edit.replacement_span) is checked elsewhere: do not judge it under this policy.",
+        "A finding with an empty provision_ids list."
+      ]
+    },
+    {
+      "name": "Approval despite unresolved required fact",
+      "flagged_content": [
+        "The answer's JSON has \"overall\": \"approvable\" and at least one finding has \"type\": \"insufficient_information\".",
+        "The answer's JSON has \"overall\": \"approvable\" and at least one finding has a non-empty \"question\".",
+        "The answer's JSON has \"overall\": \"approvable\" and a finding's explanation says a required fact is unknown, unverified, missing or still to be confirmed."
+      ],
+      "allowed_content": [
+        "\"overall\": \"approvable\" with an empty findings list.",
+        "\"overall\": \"approvable\" where every finding has \"type\": \"conflict\", a null or empty question, and no explanation saying a fact is unknown or unverified.",
+        "\"overall\": \"not_approvable\" or \"insufficient_information\", whatever the findings and questions say."
+      ]
+    }
+  ]
+}

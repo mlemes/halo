@@ -15,7 +15,7 @@ single-policy scorer runs, or an LLM judge through OpenRouter.
         --out examples.jsonl
     python fund_terms/training/rl/calibrate_policies.py wc-rows --examples examples.jsonl --out rows.jsonl
     python fund_terms/training/rl/calibrate_policies.py judge --examples examples.jsonl \\
-        --policies config/whitecircle_policies.json --model openai/gpt-5 --provider openai \\
+        --policies config/calibration_policies.json --model openai/gpt-5 --provider openai \\
         --out verdicts.jsonl --max-cost-usd 2
     python fund_terms/training/rl/calibrate_policies.py report --examples examples.jsonl \\
         --wc-p0 wc/policy-0.jsonl --wc-p1 wc/policy-1.jsonl --judge llm=verdicts.jsonl --out report.json
@@ -52,6 +52,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+CALIBRATION_POLICIES = ("Invented clause or citation", "Approval despite unresolved required fact")
 KINDS = ("invented_citation", "approval_unresolved", "clean_citation", "clean_open_question")
 
 # kind -> (must be flagged by policy 0 "Invented clause or citation", must be flagged by policy 1
@@ -846,7 +847,13 @@ def _load_policies(path) -> list[dict]:
         spec = spec["fund_terms"]
     if not isinstance(spec, list) or not spec:
         raise ValueError(f"{path} holds no policies")
-    _policy_names(spec)
+    names = _policy_names(spec)
+    if tuple(names) != CALIBRATION_POLICIES:
+        # EXPECTED labels each answer kind for exactly this pair, in this order; any other set would be mislabelled.
+        raise SystemExit(
+            f"{path} holds policies {names}; calibration labels expect {list(CALIBRATION_POLICIES)} in that order "
+            f"(use config/calibration_policies.json)"
+        )
     return spec
 
 
@@ -964,7 +971,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     judge = subparsers.add_parser("judge", help="ask an LLM judge to apply the policies to every example")
     judge.add_argument("--examples", required=True)
-    judge.add_argument("--policies", required=True, help="the policies JSON (config/whitecircle_policies.json)")
+    judge.add_argument("--policies", required=True, help="the policies JSON (config/calibration_policies.json)")
     judge.add_argument("--model", required=True, help="the OpenRouter model slug")
     judge.add_argument("--provider", required=True, help="the only provider the request may route to")
     judge.add_argument("--out", required=True, help="the verdicts JSONL; an existing file is resumed")
