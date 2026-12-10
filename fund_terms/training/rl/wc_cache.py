@@ -164,3 +164,63 @@ def check_policy_config(config_text: str, expected_policies: int | None = None, 
                 f"{expected_policies}: the scorer sends every active policy whatever this file lists, so "
                 f"deactivate the others (or set --policies to the active count) and pass --active-policies"
             )
+
+
+def check_policy_configs(config_texts: list[str], expected_policies: int, active_policies: int | None) -> None:
+    """Refuse a per-policy config set that cannot be scored one policy per call.
+
+    Each text must pass :func:`check_policy_config` and list exactly one policy; the ids may not repeat across the
+    texts; their total must be ``expected_policies``; and the operator's ``active_policies`` count must match it."""
+    listed: list[str] = []
+    for config_text in config_texts:
+        check_policy_config(config_text)
+        spec = yaml.safe_load(config_text)
+        terms = spec["rewards"]
+        policies = [policy for term in terms for policy in (term.get("policies") or [])]
+        if len(policies) != 1:
+            raise SystemExit(
+                f"each per-policy config must list exactly one policy, got {len(policies)}: "
+                "one file holds one policy so one scorer call prices one view"
+            )
+        listed.extend(policies)
+    if len(listed) != len(set(listed)):
+        raise SystemExit(f"policy ids repeat across the per-policy configs: {listed}")
+    if len(listed) != expected_policies:
+        raise SystemExit(f"the per-policy configs list {len(listed)} policies, expected {expected_policies}")
+    if active_policies != expected_policies:
+        raise SystemExit(
+            f"{active_policies} policies are confirmed active in the White Circle environment, expected "
+            f"{expected_policies}: deactivate the others (or set --policies to the active count) and pass "
+            f"--active-policies"
+        )
+
+
+def combine(rows: list[dict], per_policy: dict[str, list[dict]]) -> list[dict]:
+    """Original rows with the mean of every policy's rewards and each policy's own rewards beside it.
+
+    ``per_policy`` maps a policy name to that policy's assembled view rows (``assemble`` over ``view_rows`` output).
+    A row is emitted only when every policy has it and its rewards line up with the original completions."""
+    if not per_policy:
+        raise ValueError("per_policy is empty")
+    indexed = {name: {row.get("row_index"): row for row in policy_rows} for name, policy_rows in per_policy.items()}
+    combined = []
+    for index, row in enumerate(rows):
+        completions = row["completions"]
+        entries = []
+        for name, by_index in indexed.items():
+            entry = by_index.get(index)
+            rewards = entry.get("rewards") if entry is not None else None
+            if not isinstance(rewards, list) or len(rewards) != len(completions):
+                break
+            entries.append((name, rewards))
+        else:
+            combined.append(
+                {
+                    "case_id": row.get("case_id"),
+                    "prompt": row["prompt"],
+                    "completions": completions,
+                    "rewards": [sum(values) / len(values) for values in zip(*(rewards for _, rewards in entries))],
+                    **{f"wc_{name}": rewards for name, rewards in entries},
+                }
+            )
+    return combined

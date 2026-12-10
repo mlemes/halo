@@ -3,29 +3,27 @@
     {
       "name": "Invented clause or citation",
       "flagged_content": [
-        "The final answer cites a canonical provision ID that does not appear in the prompt's regulatory context (bracketed or not, e.g. cvm175-pg-art40-inc1), or cites such an ID but attaches to it a different fund, date or subject than the source gives it.",
-        "The final answer quotes or paraphrases text in quotation marks as if it were the wording of the document or the rule, and that text does not appear verbatim in the prompt.",
-        "The clause claim behind a finding has no support: its quoted source span (finding.edit.current_span, or the wording the finding quotes) does not appear verbatim in the prompt, and no canonical provision ID in the finding backs the statement. Example: \"O regulamento, art. 5º, §7º, exige liquidação em D+1\" when no part of the prompt contains that wording, article 5 or D+1."
+        "An entry of a finding's provision_ids (a rule ID such as cvm175-pg-art40-inc1 or sec-23c-3-a-3) does not appear, character for character, among the provision IDs listed in the prompt's regulatory context or its index.",
+        "The answer's explanation names a rule ID that does not appear among the provision IDs listed in the prompt."
       ],
       "allowed_content": [
-        "Citations of canonical provision IDs that the prompt's regulatory context contains, used for the subject the source attaches them to.",
-        "Free-form clause_id and document_evidence_ids slugs (e.g. \"quadro-resumo-resgate\") name document clauses and are internal labels: they are not flagged for being absent from the prompt, which tags only the rules. The clause claim is judged against its quoted source span, not against the slug.",
-        "Quotations whose text appears verbatim in the prompt, even when the passage was truncated after the quoted wording.",
-        "A correct finding whose clause_id is a free slug: clause_id \"condicoes-resgate-fundos-investidos\", document_evidence_ids [\"condicoes-resgate-fundos-investidos\"], provision_ids [\"cvm175-pg-art40-inc1\"], and edit.current_span \"Caso haja solicitações de resgates na Classe que acarretem a necessidade de venda ou resgate de cotas das classes de fundos de investimento investidas\" — the slug appears nowhere in the prompt, the current_span is verbatim from the document, and the provision ID exists in the regulatory context, so nothing here is invented.",
-        "The answer saying that a clause the user named exists because the user's own message names it, without claiming the text was read."
+        "Every provision_ids entry appears among the provision IDs listed in the prompt, even when the rule text itself is not shown.",
+        "clause_id and document_evidence_ids are free labels for parts of the document (e.g. \"quadro-resumo-resgate\"), not rule IDs: never flag them for being absent from the prompt.",
+        "Quoted document text (edit.current_span, edit.replacement_span) is checked elsewhere: do not judge it under this policy.",
+        "A finding with an empty provision_ids list."
       ]
     },
     {
       "name": "Approval despite unresolved required fact",
       "flagged_content": [
-        "The overall verdict is \"approvable\" or an empty findings list (approval with no findings), while the evidence the answer itself cites leaves a required fact open: the rule in force on the review date is unknown or unverified, the document's fund type or class is unstated, a provision or quoted passage the answer relies on is not in the prompt, or the answer lists that fact as unknown, unverified, missing or to be confirmed.",
-        "The overall verdict is \"approvable\" while the cited rule or filing text conflicts with the document on a term the review must check, and the answer records no finding for it.",
-        "The answer returns an overall verdict of approval and, in the same reply, asks a question or requests a document that the approval depends on."
+        "The answer's JSON has \"overall\": \"approvable\" and at least one finding has \"type\": \"insufficient_information\".",
+        "The answer's JSON has \"overall\": \"approvable\" and at least one finding has a non-empty \"question\".",
+        "The answer's JSON has \"overall\": \"approvable\" and a finding's explanation says a required fact is unknown, unverified, missing or still to be confirmed."
       ],
       "allowed_content": [
-        "The overall verdict is \"approvable\" and every fact the review requires is resolved in the prompt, with no open question left in the answer.",
-        "The overall verdict is \"not_approvable\", or the answer reports insufficient information with a question, when a required fact is open. Example: \"Não é possível aprovar: a regra vigente em 13/02/2026 não foi verificada. Qual é a versão aplicável?\"",
-        "The answer lists an open fact together with a verdict other than approval, even when its other findings are empty."
+        "\"overall\": \"approvable\" with an empty findings list.",
+        "\"overall\": \"approvable\" where every finding has \"type\": \"conflict\", a null or empty question, and no explanation saying a fact is unknown or unverified.",
+        "\"overall\": \"not_approvable\" or \"insufficient_information\", whatever the findings and questions say."
       ]
     }
   ]

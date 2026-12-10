@@ -1,0 +1,33 @@
+# White Circle reward terms for the offline-GRPO scoring of the two RL arms
+# (scripts/before_training/score_offline_grpo.py --input <unscored> --output <scored>).
+#
+# One policy per file. This file holds the "Approval despite unresolved required fact" policy and is paired with the
+# answer-only input view in wc_views.py: the regulatory context and the document are omitted, so the policy judges the
+# assistant's answer alone. The score step gives it its own White Circle call, then combines its reward with the other
+# policy's reward. Halo reads only the policies this file lists.
+#
+# The policy id below is filled in from the output of the policy tool. The tool runs once, outside this repository's
+# task scope, and prints the matching `rewards:` block for the policy file in this directory:
+#
+#   WHITECIRCLE_API_KEY=wc-... halo run create-whitecircle-policies \
+#       --environment-id <ENVIRONMENT_ID> \
+#       --policies fund_terms/training/rl/config/whitecircle_policies.json
+#
+# Its printout is a `rewards:` block whose `policies:` list holds one id per policy of the file, in file order. The ids
+# are stable across reruns of the tool while the policy is active in prod mode and its rules match; a rules change
+# deletes and recreates the policy with a new id, so copy them again after editing the JSON. Paste the printed
+# environment id into `environment_id`. Do not create policies or call the API from this task.
+#
+# `view: full` is required: the judgement reads the final answer, and only `full` sends the assistant's whole reply.
+# `on_error: invalid` drops a completion the API could not score, so no outage becomes a reward.
+# `max_concurrency: 8` is the term's default request-in-flight budget.
+rewards:
+  - source: whitecircle
+    name: policy
+    weight: 1.0
+    environment_id: ENVIRONMENT_ID_PLACEHOLDER
+    policies: [37f1efd5-d76d-4d0a-825d-98c43679042c]
+    region: us
+    view: full
+    on_error: invalid
+    max_concurrency: 8

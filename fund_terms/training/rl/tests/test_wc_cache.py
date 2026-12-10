@@ -92,14 +92,14 @@ def test_filled_config_with_placeholder_comments_passes():
     wc.check_policy_config(FILLED, 3, active_policies=3)
 
 
-def test_shipped_template_is_refused_until_filled():
-    template = (Path(__file__).resolve().parents[1] / "config" / "score_wc.yaml").read_text(encoding="utf-8")
-    with pytest.raises(SystemExit):
-        wc.check_policy_config(template, 3, active_policies=3)
-    filled = template.replace("ENVIRONMENT_ID_PLACEHOLDER", "env_8f3a").replace(
-        "[POLICY_ID_INVENTED_CLAUSE, POLICY_ID_UNRESOLVED_FACT]", "[p1, p2]"
-    )
-    wc.check_policy_config(filled, 2, active_policies=2)
+def test_shipped_templates_are_refused_until_filled():
+    config_dir = Path(__file__).resolve().parents[1] / "config"
+    for name in ("score_wc_invented.yaml", "score_wc_unresolved.yaml"):
+        template = (config_dir / name).read_text(encoding="utf-8")
+        with pytest.raises(SystemExit):
+            wc.check_policy_config(template, 1, active_policies=1)
+        filled = template.replace("ENVIRONMENT_ID_PLACEHOLDER", "env_8f3a")
+        wc.check_policy_config(filled, 1, active_policies=1)
 
 
 def test_policy_count_and_active_confirmation():

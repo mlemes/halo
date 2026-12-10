@@ -12,8 +12,10 @@ Steps:
   rollouts  H100 (one GPU, the GPU the V1/V2 eval served on). Starts vLLM on the V2 export in the Volume, then runs
             `collect_rollouts.py` against http://127.0.0.1:8000/v1 and writes one JSONL of completion groups: four
             single-turn answers per case, no tool call and no tool schema.
-  score     CPU. `build_groups.py prepare`, then `scripts/before_training/score_offline_grpo.py config/score_wc.yaml`,
-            then `build_groups.py merge`, which writes arm_a.jsonl and arm_b.jsonl with the two arms' `rewards`.
+  score     CPU. `build_groups.py prepare`, then one `scripts/before_training/score_offline_grpo.py` call per
+            policy with its own prompt view (`config/score_wc_invented.yaml` over the compact view and
+            `config/score_wc_unresolved.yaml` over the answer alone), then `build_groups.py merge`, which writes
+            arm_a.jsonl and arm_b.jsonl with the two arms' `rewards`.
   train     B200:8 on the blackwell-1.3.0 image (the image SFT V2 trained on). One
             `torchrun --nproc_per_node=8 scripts/training/grpo/offline.py` per arm, with EP=8 and the SFT run's LoRA
             layout as the arm configs set them. A 92,160-token prompt cap (98,304 with the 6,144 completion) is the
@@ -69,6 +71,13 @@ PILOT_CASES = 8
 ROLLOUT_MAX_TOKENS = 6144
 TEMPERATURE = 1.0
 SCORE_BATCH = 32  # histories per scorer call; a failed call loses at most one batch
+
+# One White Circle call per policy, in this order: (artifact name, config file, wc_views view). The invented-clause
+# policy judges the document against an index of provision IDs; the unresolved-fact policy judges the answer alone.
+WC_POLICY_VIEWS = (
+    ("invented", "score_wc_invented.yaml", "compact"),
+    ("unresolved", "score_wc_unresolved.yaml", "answer_only"),
+)
 
 app = modal.App(APP_NAME)
 volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
@@ -233,33 +242,41 @@ def score(
     group_size: int = GROUP_SIZE,
     keep_equal_groups: bool = False,
 ) -> str:
-    """Prepare the groups, score only the unresolved ones with the White Circle policies, and merge the arms.
+    """Prepare the groups, score each policy through its own view, and merge the arms.
 
-    The scorer rewrites its output file, so it runs on the rows with no cached score only; every resolved row is
-    folded into a cache keyed by transcript hash and policy config (see wc_cache.py). The merge counts the prompt
-    tokens with the V2 tokenizer and drops over-cap groups from both arms; the cap is the arm configs' own
-    `max_prompt_length`, so one number rules the drop and the training; the same holds for `max_completion_length`.
-    Lengths are Halo's own (`build_groups.halo_measurer`). `active_policies` is the operator's count of policies
-    active in the White Circle environment (the scorer applies no policy filter), and `cases_sha256` pins the train
-    case file the splits are read from. The merge takes the expected train digest from the release's SHA256SUMS on the Volume
-    and recomputes the export's digest against the rollout manifest; it returns the published generation directory.
+    Each policy is scored in its own White Circle call over the input view that judges it best (`wc_views.py`): the
+    invented-clause policy reads a compact prompt and the unresolved-fact policy reads the answer alone. The scorer
+    rewrites its output file, so each policy runs on the rows with no cached score only; every resolved row is folded
+    into that policy's cache, keyed by transcript hash, config and view version (see wc_cache.py). `combine` averages
+    the per-policy rewards back onto the original completions. The merge counts the prompt tokens with the V2 tokenizer
+    and drops over-cap groups from both arms; the cap is the arm configs' own `max_prompt_length`, so one number rules
+    the drop and the training; the same holds for `max_completion_length`. Lengths are Halo's own
+    (`build_groups.halo_measurer`). `active_policies` is the operator's count of policies active in the White Circle
+    environment (the scorer applies no policy filter), and `cases_sha256` pins the train case file the splits are read
+    from. The merge takes the expected train digest from the release's SHA256SUMS on the Volume and recomputes the
+    export's digest against the rollout manifest; it returns the published generation directory.
     """
     import yaml
 
     sys.path.insert(0, RL_DIR)
-    import wc_cache
     import build_groups
+    import wc_cache
+    import wc_views
     from build_groups import read_jsonl
 
     pinned = build_groups.release_digest(RELEASE_SUMS)
     if pinned != cases_sha256.lower():
         raise SystemExit(f"--cases-sha256 {cases_sha256} is not the release SHA256SUMS' train.jsonl entry {pinned}")
-    wc_config = Path(f"{RL_DIR}/config/score_wc.yaml")
-    config_text = wc_config.read_text(encoding="utf-8")
-    wc_cache.check_policy_config(config_text, expected_policies, active_policies)
-    # The cache key covers the policy file and the operator's active-policy count, so a changed server condition
-    # never reuses a score.
-    config_text = f"{config_text}\n# active_policies={active_policies}\n"
+    config_texts = [
+        Path(f"{RL_DIR}/config/{filename}").read_text(encoding="utf-8") for _, filename, _ in WC_POLICY_VIEWS
+    ]
+    wc_cache.check_policy_configs(config_texts, expected_policies, active_policies)
+    # The cache key covers the policy file, the operator's active-policy count and the view version, so neither a
+    # changed server condition nor a changed view reuses a score.
+    key_texts = {
+        name: (f"{config_text}\n# active_policies={active_policies}\n# view={view}@{wc_views.VIEW_VERSION}\n")
+        for (name, _, view), config_text in zip(WC_POLICY_VIEWS, config_texts, strict=True)
+    }
     specs = [
         yaml.safe_load(Path(f"{RL_DIR}/config/grpo_arm_{arm}.yaml").read_text(encoding="utf-8")) for arm in ("a", "b")
     ]
@@ -271,9 +288,6 @@ def score(
         caps[key] = values.pop()
     cap, completion_cap = caps["max_prompt_length"], caps["max_completion_length"]
     unscored = f"{DATA_DIR}/unscored/{tag}.jsonl"
-    todo = f"{DATA_DIR}/unscored/{tag}.todo.jsonl"
-    fresh = f"{DATA_DIR}/wc/{tag}.fresh.jsonl"
-    cache_path = f"{DATA_DIR}/wc/{tag}.cache.jsonl"
     wc_scored = f"{DATA_DIR}/wc/{tag}.jsonl"
     out_dir = f"{DATA_DIR}/groups/{tag}"
     _mkdirs(f"{DATA_DIR}/unscored", f"{DATA_DIR}/wc", out_dir)
@@ -281,40 +295,54 @@ def score(
         [sys.executable, "build_groups.py", "prepare", "--rollouts", rollouts_path, "--out", unscored],
         cwd=RL_DIR,
     )
-    rows = read_jsonl(unscored)
-    cache = wc_cache.load_cache(cache_path)
-    unresolved = wc_cache.split_unresolved(rows, cache, config_text)
-    print(
-        f"white circle: {wc_cache.unpriced_completions(rows, cache, config_text)} completions to score "
-        f"in {len(unresolved)} of {len(rows)} rows",
-        flush=True,
-    )
-    # Batches, so a scorer failure keeps the batches already priced (each batch is cached before the next starts).
-    for start in range(0, len(unresolved), SCORE_BATCH):
-        with open(todo, "w", encoding="utf-8") as handle:
-            for row in unresolved[start : start + SCORE_BATCH]:
-                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-        # WHITECIRCLE_API_KEY comes from the `whitecircle` Secret. The config lists no `accuracy` term, so no
-        # --answer_field is needed: rows are written with case_id, prompt, completions and rewards.
-        _run(
-            [
-                sys.executable,
-                f"{REMOTE_REPO}/scripts/before_training/score_offline_grpo.py",
-                f"{RL_DIR}/config/score_wc.yaml",
-                "--input",
-                todo,
-                "--output",
-                fresh,
-            ],
-            cwd=REMOTE_REPO,
+    prepared_rows = read_jsonl(unscored)
+    per_policy = {}
+    for name, filename, view in WC_POLICY_VIEWS:
+        config_text = key_texts[name]
+        cache_path = f"{DATA_DIR}/wc/{tag}.{name}.cache.jsonl"
+        fresh = f"{DATA_DIR}/wc/{tag}.{name}.fresh.jsonl"
+        todo = f"{DATA_DIR}/unscored/{tag}.{name}.todo.jsonl"
+        view_rows = wc_views.view_rows(prepared_rows, view)
+        cache = wc_cache.load_cache(cache_path)
+        unresolved = wc_cache.split_unresolved(view_rows, cache, config_text)
+        print(
+            f"white circle [{name}/{view}]: {wc_cache.unpriced_completions(view_rows, cache, config_text)} "
+            f"completions to score in {len(unresolved)} of {len(view_rows)} rows",
+            flush=True,
         )
-        wc_cache.absorb(cache_path, read_jsonl(fresh), cache, config_text)
-        volume.commit()
-    left = wc_cache.unpriced_completions(rows, cache, config_text)
-    if left:
-        print(f"white circle: {left} completions still unpriced; rerun this step to retry only those", flush=True)
+        # Batches, so a scorer failure keeps the batches already priced (each batch is cached before the next starts).
+        for start in range(0, len(unresolved), SCORE_BATCH):
+            with open(todo, "w", encoding="utf-8") as handle:
+                for row in unresolved[start : start + SCORE_BATCH]:
+                    # The scorer sends these three keys only: the view prompt is not the original row's prompt.
+                    row = {key: row[key] for key in ("case_id", "prompt", "completions")}
+                    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            # WHITECIRCLE_API_KEY comes from the `whitecircle` Secret. The config lists no `accuracy` term, so no
+            # --answer_field is needed: rows are written with case_id, prompt, completions and rewards.
+            _run(
+                [
+                    sys.executable,
+                    f"{REMOTE_REPO}/scripts/before_training/score_offline_grpo.py",
+                    f"{RL_DIR}/config/{filename}",
+                    "--input",
+                    todo,
+                    "--output",
+                    fresh,
+                ],
+                cwd=REMOTE_REPO,
+            )
+            wc_cache.absorb(cache_path, read_jsonl(fresh), cache, config_text)
+            volume.commit()
+        left = wc_cache.unpriced_completions(view_rows, cache, config_text)
+        print(f"white circle [{name}]: {left} completions still unpriced after this pass", flush=True)
+        if left:
+            print(
+                f"white circle [{name}]: rerun this step to retry only those",
+                flush=True,
+            )
+        per_policy[name] = wc_cache.assemble(view_rows, cache, config_text)
     with open(wc_scored, "w", encoding="utf-8") as handle:
-        for row in wc_cache.assemble(rows, cache, config_text):
+        for row in wc_cache.combine(prepared_rows, per_policy):
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
     volume.commit()  # keep the cache even when the merge below refuses an empty arm
     _run(
@@ -521,7 +549,7 @@ def main(
     if step in ("score", "all") and active_policies < 0:
         raise SystemExit(
             "pass --active-policies <n>: the number of policies active in the White Circle environment (the scorer "
-            "applies no policy filter, so the policy list in score_wc.yaml does not decide it)"
+            "applies no policy filter, so the policy list in each score_wc_*.yaml does not decide it)"
         )
     run_tag = tag or ("pilot" if pilot else "v2")
     rollouts_path = f"{DATA_DIR}/rollouts/{rollouts_tag or run_tag}.jsonl"
