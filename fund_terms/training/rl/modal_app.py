@@ -30,6 +30,7 @@ now, so this app needs no `whitecircle` Secret.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -38,9 +39,10 @@ from pathlib import Path
 
 import modal
 
-# The checkout this file lives in; the images carry it at REMOTE_REPO.
-REPO = Path(__file__).resolve().parents[3]
+# The checkout this file lives in; the images carry it at REMOTE_REPO. Inside a container Modal imports this file as
+# /root/modal_app.py, which has no checkout above it, so there REPO is the mounted copy.
 REMOTE_REPO = "/repo"
+REPO = Path(__file__).resolve().parents[3] if modal.is_local() else Path(REMOTE_REPO)
 RL_DIR = f"{REMOTE_REPO}/fund_terms/training/rl"
 
 APP_NAME = "ft-rl"
@@ -84,6 +86,16 @@ SCORE_REFUSAL = (
 )
 
 app = modal.App(APP_NAME)
+
+# FT_RL_TRAIN_ONLY=1: train from groups already on the Volume without building Halo's vLLM image. Modal cannot detect
+# that image's Python on a fresh workspace (ConflictError at launch, 2026-12-11), and `modal run` builds every
+# function's image even when only `train` runs. With it set, `rollouts` is declared on the train image and refused.
+TRAIN_ONLY = os.environ.get("FT_RL_TRAIN_ONLY") == "1"
+
+# The 2026-12-11 memtest (8 longest groups, prompts up to 92,011 tokens) trained its step and then ran out of memory on
+# rank 3 when NCCL allocated buffers for the checkpoint save (ncclCuMemAlloc 'out of memory'). SFT hit the same
+# reserved-but-unallocated pattern and fixed it with expandable segments (fund_terms/training/sft/modal_app.py).
+TORCHRUN_ENV = {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
 
 # Every image mounts this checkout. Never ship local secrets (`.env` holds the API keys) or caches to Modal.
 REPO_IGNORE = [".git", ".env", ".env.*", "**/.env", "**/__pycache__", "**/*.pyc", "**/.pytest_cache", "**/.ruff_cache",
@@ -138,10 +150,10 @@ VLLM_COMMAND = [
 ]
 
 
-def _run(command: list[str], cwd: str) -> None:
-    """Run one command, echoing it, and fail the container on a non-zero exit."""
-    print("+", " ".join(command), flush=True)
-    subprocess.run(command, cwd=cwd, check=True)
+def _run(command: list[str], cwd: str, env: dict | None = None) -> None:
+    """Run one command, echoing it (and any added environment), and fail the container on a non-zero exit."""
+    print("+", " ".join(f"{key}={value}" for key, value in (env or {}).items()), " ".join(command), flush=True)
+    subprocess.run(command, cwd=cwd, check=True, env={**os.environ, **env} if env else None)
 
 
 def _mkdirs(*paths: str) -> None:
@@ -163,7 +175,7 @@ def _wait_for_server(url: str, timeout: float = 1800.0) -> None:
 
 
 @app.function(
-    image=rollout_image,
+    image=train_image if TRAIN_ONLY else rollout_image,
     gpu="H100",
     volumes={VOLUME_MOUNT: volume},
     timeout=6 * 3600,
@@ -349,6 +361,7 @@ def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot:
             config,
         ],
         cwd=REMOTE_REPO,
+        env=TORCHRUN_ENV,
     )
     volume.commit()
     checkpoint = param_check.latest_checkpoint(output_dir)
@@ -398,6 +411,8 @@ def main(
         raise SystemExit(f"--step must be rollouts, score, train or all, got {step!r}")
     if step == "all":
         raise SystemExit(SCORE_REFUSAL)
+    if TRAIN_ONLY and step == "rollouts":
+        raise SystemExit("FT_RL_TRAIN_ONLY=1 declares rollouts without its vLLM image; unset it to collect rollouts")
     if arm not in ("a", "b", "both"):
         raise SystemExit(f"--arm must be a, b or both, got {arm!r}")
     if step == "rollouts" and pilot:
