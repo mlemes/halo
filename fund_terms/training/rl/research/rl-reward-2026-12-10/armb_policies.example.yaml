@@ -1,0 +1,16 @@
+# Arm B White Circle term for wc_policy_flags.py: one request per answer carrying the four policies.
+# Copy to a private file, fill environment_id from the White Circle console, and keep it out of git.
+rewards:
+- source: whitecircle
+  name: armb
+  weight: 1.0
+  environment_id: <WHITECIRCLE_ENVIRONMENT_ID>
+  policies:
+  - 37f1efd5-d76d-4d0a-825d-98c43679042c   # approval despite an unresolved required fact
+  - 4f55cfc6-46fc-4a2b-95c6-922195eda3af   # rule conflict without the rule and the conflicting term
+  - 74e02e9e-e8cb-4e1e-952a-b10b77f15472   # internal contradiction without both clauses
+  - c825e22a-8863-49a1-968d-7640283f1641   # vague or compound clarifying question
+  region: us
+  view: full
+  on_error: invalid
+  max_concurrency: 16

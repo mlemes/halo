@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Local end-to-end smoke of the Fund Terms SFT and offline GRPO frameworks on one consumer GPU, with a 17M-parameter
 # random Nemotron-H (real Lightning tokenizer and chat template) and the shortest real cases. No paid compute, no
-# external API: White Circle scores are faked. Checks mechanics only; the tiny model learns nothing useful.
+# external API: White Circle flags are faked. Checks mechanics only; the tiny model learns nothing useful.
 #
 # Needs: HALO_VENV (Halo 1.3.0 deps: `uv sync --frozen --no-install-package causal-conv1d --no-dev --extra modal`; the
 # modal extra is for `import modal_app`, which step 9 does), VLLM_VENV
@@ -89,7 +89,7 @@ kill $VLLM_PID; wait $VLLM_PID 2>/dev/null || true
 
 # 7. SMOKE ONLY: a random model scores 0 everywhere, and equal-reward groups train nothing, so the reference answer
 #    replaces completion 0 of each group before scoring. Never do this for a real run. That injection and the fake
-#    White Circle fractions bypass reward discrimination, so the next check scores a gold answer, a near miss, a
+#    White Circle flags bypass reward discrimination, so the next check scores a gold answer, a near miss, a
 #    worsening edit and a wrong verdict through the real task_score entry point.
 "$PY" "$CHECKS" near-miss "$WORK/prepared/train.jsonl"
 "$PY" - "$WORK" <<'EOF'
@@ -116,7 +116,7 @@ json.dump(manifest, open(path, "w"), indent=2)
 EOF
 )
 
-# 8. Fake White Circle scores, then the two matched arm files with the rendered-length check.
+# 8. Fake White Circle flag rows, then the two matched arm files with the rendered-length check.
 (cd "$RL" && "$PY" build_groups.py prepare --rollouts "$WORK/rollouts-inject.jsonl" --out "$WORK/wc_in.jsonl")
 (cd "$RL" && "$PY" build_groups.py fake-wc --in "$WORK/wc_in.jsonl" --out "$WORK/wc_scored.jsonl" --seed 0)
 rm -rf "$WORK/arms"   # the merge refuses a directory it did not write; the smoke owns this one

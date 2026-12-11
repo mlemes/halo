@@ -141,9 +141,24 @@ def make_rollout(case, finals, stratum=None):
     }
 
 
-def wc_row(unscored_row, rewards):
+def wc_row(unscored_row, flags):
     return {"case_id": unscored_row["case_id"], "prompt": unscored_row["prompt"],
-            "completions": unscored_row["completions"], "rewards": list(rewards)}
+            "completions": unscored_row["completions"], "flags": list(flags)}
+
+
+# The four White Circle policy IDs (``soft_reward.POLICIES``). Repeated here so this fixture module imports nothing
+# under test: a missing module then shows up at collection of its test file, not as a broken fixture.
+POLICIES = (
+    "37f1efd5-d76d-4d0a-825d-98c43679042c",
+    "4f55cfc6-46fc-4a2b-95c6-922195eda3af",
+    "74e02e9e-e8cb-4e1e-952a-b10b77f15472",
+    "c825e22a-8863-49a1-968d-7640283f1641",
+)
+
+
+def policy_flags(flagged=()):
+    """One completion's White Circle flags: every policy False except the ones in ``flagged``."""
+    return {policy: policy in flagged for policy in POLICIES}
 
 
 def finite(x):

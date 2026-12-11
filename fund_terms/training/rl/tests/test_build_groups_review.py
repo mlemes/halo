@@ -7,7 +7,8 @@ import sys
 import pytest
 
 import build_groups as bg
-from conftest import RL_DIR, good_final, history_for, make_case, make_rollout, wc_row, write_jsonl, wrong_overall_final
+from conftest import (POLICIES, RL_DIR, good_final, history_for, make_case, make_rollout, policy_flags, wc_row,
+                      write_jsonl, wrong_overall_final)
 
 G = 4
 
@@ -23,7 +24,8 @@ def word_measurer(prompt, finals):
 
 
 def priced(rollout):
-    return wc_row(bg.to_unscored_rows([rollout])[0], [1.0] * G)
+    """A White Circle row that flags nothing: the two arms' rewards are then equal."""
+    return wc_row(bg.to_unscored_rows([rollout])[0], [policy_flags() for _ in range(G)])
 
 
 def one_case(case_id="c-0", kind="clean", split="train", extra_doc=""):
@@ -55,27 +57,29 @@ def test_wc_row_from_another_prompt_is_not_used():
     case, rollout = one_case("history-0")
     other_prompt = [{"role": "user", "content": history_for(case)[0]["content"] + "\nextra"}]
     completions = [[{"role": "assistant", "content": text}] for text in rollout["completions"]]
-    stale = wc_row({"case_id": case["id"], "prompt": other_prompt, "completions": completions}, [1.0] * G)
+    stale = wc_row({"case_id": case["id"], "prompt": other_prompt, "completions": completions},
+                   [policy_flags() for _ in range(G)])
 
     arm_a, arm_b, report = bg.merge([rollout], [case], [stale])
     assert arm_a == arm_b == [] and report["kept"] == 0
     assert report["dropped"]["incomplete_wc"] == 1
 
 
-def test_wc_duplicate_hash_with_different_rewards_is_ambiguous():
+def test_wc_duplicate_hash_with_different_flags_is_ambiguous():
     case, rollout = one_case("wc-amb-0")
     unscored = bg.to_unscored_rows([rollout])[0]
-    wc = [wc_row(unscored, [1.0] * G), wc_row(unscored, [0.0] * G)]
+    wc = [wc_row(unscored, [policy_flags() for _ in range(G)]),
+          wc_row(unscored, [policy_flags(POLICIES) for _ in range(G)])]
 
     arm_a, arm_b, report = bg.merge([rollout], [case], wc)
     assert arm_a == arm_b == [] and report["kept"] == 0
     assert report["dropped"]["ambiguous_wc"] == 1
 
 
-def test_wc_duplicate_hash_with_identical_rewards_counts_once():
+def test_wc_duplicate_hash_with_identical_flags_counts_once():
     case, rollout = one_case("wc-same-0")
     unscored = bg.to_unscored_rows([rollout])[0]
-    wc = [wc_row(unscored, [1.0] * G), wc_row(unscored, [1.0] * G)]
+    wc = [wc_row(unscored, [policy_flags() for _ in range(G)]), wc_row(unscored, [policy_flags() for _ in range(G)])]
 
     arm_a, arm_b, report = bg.merge([rollout], [case], wc)
     assert report["kept"] == 1 and len(arm_a) == len(arm_b) == 1
@@ -145,7 +149,7 @@ def test_cli_default_group_size_writes_no_arms_when_nothing_kept(tmp_path, capsy
     rp, cp, wp = tmp_path / "rollouts.jsonl", tmp_path / "cases.jsonl", tmp_path / "wc.jsonl"
     write_jsonl(rp, [rollout])
     write_jsonl(cp, [case])
-    write_jsonl(wp, [wc_row(bg.to_unscored_rows([rollout])[0], [1.0] * 2)])
+    write_jsonl(wp, [wc_row(bg.to_unscored_rows([rollout])[0], [policy_flags() for _ in range(2)])])
     arms = tmp_path / "arms"
     base = ["merge", "--rollouts", str(rp), "--cases", str(cp), "--wc-scored",
             str(wp), "--out-dir", str(arms), "--cases-sha256", bg.file_sha256(cp), "--allow-unverified"]
@@ -312,7 +316,7 @@ def test_cli_drop_equal_groups_flag_drops_the_all_equal_group_and_is_recorded(tm
     rp, cp, wp = tmp_path / "rollouts.jsonl", tmp_path / "cases.jsonl", tmp_path / "wc.jsonl"
     write_jsonl(rp, [rollout])
     write_jsonl(cp, [case])
-    write_jsonl(wp, [wc_row(bg.to_unscored_rows([rollout])[0], [1.0] * G)])
+    write_jsonl(wp, [wc_row(bg.to_unscored_rows([rollout])[0], [policy_flags() for _ in range(G)])])
     base = ["merge", "--rollouts", str(rp), "--cases", str(cp), "--wc-scored", str(wp),
             "--cases-sha256", bg.file_sha256(cp), "--allow-unverified"]
 

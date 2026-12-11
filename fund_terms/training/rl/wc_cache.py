@@ -37,7 +37,7 @@ def completion_key(prompt, completion, config_text: str) -> str:
 
 
 def _valid(reward) -> bool:
-    return isinstance(reward, (int, float)) and not isinstance(reward, bool) and math.isfinite(reward) and 0.0 <= reward <= 1.0
+    return isinstance(reward, (int, float)) and not isinstance(reward, bool) and math.isfinite(reward) and -1.0 <= reward <= 1.0
 
 
 def load_cache(path) -> dict[str, dict]:

@@ -7,7 +7,7 @@
 3. Best-checkpoint selection and the reload check.
 4. vLLM serving with the Modal app's reasoning parser and serve flags.
 5. Rollout collection: four single-turn answers per case, no tool declaration.
-6. Faked White Circle scores.
+6. Faked White Circle flags (`build_groups.py fake-wc`).
 7. The two matched arm files.
 8. Halo offline GRPO on both arms.
 
@@ -53,7 +53,7 @@ Measured once, before this version of the script; not checked by it.
 
 - Halo test suites in the Halo env on 2026-12-07: SFT 63 passed, RL 182 passed, fteval 22 unit and 39 acceptance tests. The RL suite is now run by hand: `pytest fund_terms/training/rl -q` (231 passed).
 - SFT eval loss 11.74 to 11.70 over 24 steps (a random model; no meaning).
-- The injected reference answer and the fake White Circle fractions bypass reward discrimination, so the arms' reward spread in this run says nothing about it; the near-miss check above is the discrimination test.
+- The injected reference answer and the fake White Circle flags bypass reward discrimination, so the arms' reward spread in this run says nothing about it; the near-miss check above is the discrimination test.
 - The earlier tiny model had latent projections; its numbers (59 of 95 tensors changed in the merged export, 35-37 tensors moved per arm) do not carry over.
 
 ## Local deviations from the Modal configs
@@ -69,7 +69,7 @@ None of these is in the committed configs. The script derives a local copy of ea
 | vLLM: no `--mamba-backend flashinfer`, `VLLM_USE_FLASHINFER_SAMPLER=0` | flashinfer compiles kernels at startup, which needs `ninja` |
 | GRPO through `modal_app.pilot_spec` (`warmup_steps: 0`, `test_size: null`, `eval_strategy: no`), short lengths | The pilot's own settings: every group trains |
 | Reference answer swapped into completion 0 of each group, before scoring | A random model scores 0 everywhere, and equal-reward groups train nothing. **Smoke only** |
-| Faked White Circle scores (`build_groups.py fake-wc`), arms guard at DP=1 | No API calls; Modal's guard assumes 8 ranks |
+| Faked White Circle flags (`build_groups.py fake-wc`), arms guard at DP=1 | No API calls; Modal's guard assumes 8 ranks |
 
 ## What the run found
 

@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build the two offline-GRPO dataset arms of an RL run from collected rollouts.
 
-Arm A rewards every completion with the task score; arm B multiplies that score by the White Circle
-pass fraction of the same completion. Only groups both arms can price are kept.
+Arm A rewards every completion with the V3 soft reward (``soft_reward.reward_a``: 0.3 x verdict + 0.7 x soft
+findings F1); arm B subtracts the V4 White Circle penalty (``soft_reward.wc_penalty``). A scored row carries
+per-completion ``flags`` (one ``{policy_id: bool}`` dict per completion) instead of one pass fraction per
+completion. Only groups both arms can price are kept.
 """
 
 import argparse
 import hashlib
 import json
-import math
 import os
 import shutil
 import sys
@@ -18,7 +19,14 @@ from pathlib import Path
 
 import _paths  # noqa: F401
 from collect_rollouts import STRATA, read_jsonl, stratum
-from task_score import case_gold, case_prompt, task_score_safe
+from soft_reward import (
+    POLICIES as WC_POLICIES,
+    applicable_policies,
+    reward_a,
+    reward_spec,
+    wc_penalty,
+)
+from task_score import case_gold, case_prompt
 from transcripts import transcript_hash
 
 DROP_REASONS = (
@@ -27,6 +35,7 @@ DROP_REASONS = (
     "incomplete_wc",
     "no_case",
     "bad_reward",
+    "bad_flags",
     "ambiguous_wc",
     "not_train",
     "ambiguous_case",
@@ -35,7 +44,6 @@ DROP_REASONS = (
     "overlength_completion",
     "equal_both",
 )
-FAKE_FRACTIONS = (0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0)
 
 
 def _rows(value) -> list[dict]:
@@ -57,13 +65,26 @@ def _text(completion) -> str:
     return ""
 
 
-def _valid_rewards(rewards, group_size: int) -> bool:
-    if not isinstance(rewards, list) or len(rewards) != group_size:
+def _reward(final: str, gold: dict, prompt: str) -> tuple[float, bool]:
+    """Arm A's reward of one completion, and whether scoring it failed; a failure scores it 0 and is reported."""
+    try:
+        return reward_a(final, gold, prompt), False
+    except Exception:  # noqa: BLE001 - scoring must never abort a merge; the caller counts the failure
+        return 0.0, True
+
+
+def _valid_flags(flags, applicable: list[tuple], group_size: int) -> bool:
+    """The row's per-completion White Circle flags: one dict of policy -> bool per completion that carries every
+    policy applying to that completion's answer (``soft_reward.applicable_policies``). Extra keys are ignored by
+    the penalty but their values must still be bools."""
+    if not isinstance(flags, list) or len(flags) != group_size:
         return False
-    for reward in rewards:
-        if isinstance(reward, bool) or not isinstance(reward, (int, float)):
+    for entry, policies in zip(flags, applicable, strict=True):
+        if not isinstance(entry, dict):
             return False
-        if not math.isfinite(reward) or not 0.0 <= reward <= 1.0:
+        if any(not isinstance(key, str) or not isinstance(value, bool) for key, value in entry.items()):
+            return False
+        if any(policy not in entry for policy in policies):
             return False
     return True
 
@@ -85,34 +106,39 @@ def to_unscored_rows(rollouts) -> list[dict]:
 
 
 def fake_wc_rows(rows, seed: int = 0) -> list[dict]:
-    """Deterministic pseudo White Circle rows, for the pipeline offline: fractions in {0, 1/3, 2/3, 1}."""
+    """Deterministic pseudo White Circle rows, for the pipeline offline: one flags dict per completion.
+
+    Every policy is a key of every dict, its bool taken from a hash of the seed, case ID, completion index and
+    policy, so a group is unlikely to be entirely flagged or entirely clear.
+    """
     scored = []
     for row in _rows(rows):
         completions = row.get("completions") or []
-        rewards = [
-            FAKE_FRACTIONS[_pseudo_fraction(seed, row.get("case_id"), index)] for index in range(len(completions))
+        flags = [
+            {policy: _pseudo_flag(seed, row.get("case_id"), index, policy) for policy in WC_POLICIES}
+            for index in range(len(completions))
         ]
         scored.append(
             {
                 "case_id": row.get("case_id"),
                 "prompt": row.get("prompt"),
                 "completions": completions,
-                "rewards": rewards,
+                "flags": flags,
             }
         )
     return scored
 
 
-def _pseudo_fraction(seed: int, case_id, index: int) -> int:
-    digest = hashlib.sha256(f"{seed}|{case_id}|{index}".encode()).digest()
-    return int.from_bytes(digest[:8], "big") % len(FAKE_FRACTIONS)
+def _pseudo_flag(seed: int, case_id, index: int, policy: str) -> bool:
+    digest = hashlib.sha256(f"{seed}|{case_id}|{index}|{policy}".encode()).digest()
+    return bool(digest[0] & 1)
 
 
 def _wc_index(wc_rows) -> tuple[dict, set]:
-    """White Circle rows by transcript hash, and the hashes whose rewards disagree.
+    """White Circle rows by transcript hash, and the hashes whose flags disagree.
 
-    Two rows with one hash and identical rewards are one row; two rows with one hash and different
-    rewards cannot be told apart, so every rollout with that history is dropped.
+    Two rows with one hash and identical flags are one row; two rows with one hash and different flags cannot
+    be told apart, so every rollout with that history is dropped.
     """
     by_hash: dict[str, list[dict]] = {}
     for row in wc_rows:
@@ -121,8 +147,8 @@ def _wc_index(wc_rows) -> tuple[dict, set]:
     matched: dict[str, dict] = {}
     ambiguous: set[str] = set()
     for key, rows in by_hash.items():
-        rewards = rows[0].get("rewards")
-        if any(row.get("rewards") != rewards for row in rows[1:]):
+        flags = rows[0].get("flags")
+        if any(row.get("flags") != flags for row in rows[1:]):
             ambiguous.add(key)
         else:
             matched[key] = rows[0]
@@ -211,9 +237,17 @@ def merge(
     max_prompt_tokens: int | None = None,
     max_completion_tokens: int | None = None,
     drop_equal: bool = False,
+    selected_ids: set | None = None,
 ) -> tuple[list[dict], list[dict], dict]:
     """Match each rollout with its White Circle row by full transcript and price it for both arms; a
     group either joins both arms or neither.
+
+    Arm A is ``soft_reward.reward_a`` of each completion, arm B that reward minus ``soft_reward.wc_penalty``
+    for the row's ``flags`` (so arm B can be negative). A row whose flags are not one dict of bools per
+    completion, or that lacks a policy applying to one of its answers, is dropped as ``bad_flags``.
+
+    With ``selected_ids`` only groups whose case ID is in the set are priced; the others are counted in
+    ``report["not_selected"]`` and in no drop reason.
 
     With a ``measurer`` (see :func:`halo_measurer`) every kept history is measured as Halo trains it; a group over
     ``max_prompt_tokens`` (Halo would cut the start of the prompt) or with any completion over
@@ -242,11 +276,18 @@ def merge(
     prompt_lengths: list[int] = []
     max_completion_seen = 0
     scoring_errors = 0
+    not_selected = 0
+    flagged = {policy: 0 for policy in WC_POLICIES}
+    applicable_counts = {policy: 0 for policy in WC_POLICIES}
     for rollout, transcript in zip(rollouts, rollout_hashes, strict=True):
         case_id = rollout.get("case_id")
+        if selected_ids is not None and case_id not in selected_ids:
+            not_selected += 1
+            continue
         finals = [_text(completion) for completion in rollout.get("completions") or []]
         reason = None
         case = None
+        applicable: list[tuple] = []
         if len(finals) != group_size:
             reason = "short_rollout"
         elif hash_counts[transcript] > 1:
@@ -259,8 +300,10 @@ def merge(
                 reason = "ambiguous_wc"
             elif wc_row is None:
                 reason = "incomplete_wc" if wc_by_case.get(case_id) else "missing_wc"
-            elif not _valid_rewards(wc_row.get("rewards"), group_size):
-                reason = "bad_reward"
+            else:
+                applicable = [applicable_policies(final) for final in finals]
+                if not _valid_flags(wc_row.get("flags"), applicable, group_size):
+                    reason = "bad_flags"
         prompt_tokens, completion_lengths = 0, []
         if reason is None and measure:
             prompt_tokens, completion_lengths = measurer(rollout["prompt"], finals)
@@ -272,12 +315,20 @@ def merge(
             dropped[reason] += 1
             continue
         gold, prompt = case_gold(case), case_prompt(case)
-        scored = [task_score_safe(final, gold, prompt) for final in finals]
+        scored = [_reward(final, gold, prompt) for final in finals]
         rewards_a = [score for score, _ in scored]
-        rewards_b = [a * float(w) for a, w in zip(rewards_a, wc_row["rewards"], strict=True)]
+        flags = wc_row["flags"]
+        rewards_b = [
+            a - wc_penalty(final, entry)
+            for a, final, entry in zip(rewards_a, finals, flags, strict=True)
+        ]
         if drop_equal and len(set(rewards_a)) == 1 and len(set(rewards_b)) == 1:
             dropped["equal_both"] += 1
             continue
+        for entry, policies in zip(flags, applicable, strict=True):
+            for policy in policies:
+                applicable_counts[policy] += 1
+                flagged[policy] += bool(entry[policy])
         scoring_errors += sum(failed for _, failed in scored)
         completions = [[{"role": "assistant", "content": final}] for final in finals]
         arm_a.append({"prompt": rollout["prompt"], "completions": completions, "rewards": rewards_a})
@@ -307,6 +358,12 @@ def merge(
         "group_size": group_size,
         "kept": kept,
         "dropped": dropped,
+        "not_selected": not_selected,
+        "reward": reward_spec(),
+        "flag_rates": {
+            policy: (flagged[policy] / applicable_counts[policy] if applicable_counts[policy] else 0.0)
+            for policy in WC_POLICIES
+        },
         "equal_reward_groups": equal,
         "unequal_reward_groups": {arm: kept - equal[arm] for arm in ("arm_a", "arm_b")},
         "by_stratum": by_stratum,
@@ -452,6 +509,9 @@ def main(argv: list[str] | None = None) -> int:
     combine.add_argument("--cases-sha256", help="sha256 of the train case file; with --release-sums it must agree")
     combine.add_argument("--export-dir", help="the served export: its digest must equal the rollout manifest's")
     combine.add_argument(
+        "--case-ids", help="one case ID per line: only those groups are priced (the others are counted in report.not_selected)"
+    )
+    combine.add_argument(
         "--drop-equal-groups",
         action="store_true",
         help="drop groups whose rewards are equal in arm A and in arm B from both arms (equal_both); the Modal score step always passes it",
@@ -499,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
         max_prompt_tokens=args.max_prompt_tokens,
         max_completion_tokens=args.max_completion_tokens,
         drop_equal=args.drop_equal_groups,
+        selected_ids=_read_ids(args.case_ids) if args.case_ids else None,
     )
     report["drop_equal_groups"] = args.drop_equal_groups
     report["cases_sha256"] = actual
@@ -506,6 +567,11 @@ def main(argv: list[str] | None = None) -> int:
     report["export_digest"] = (manifest or {}).get("export_digest")
     report["verified"] = not args.allow_unverified
     return publish_arms(Path(args.out_dir), arm_a, arm_b, report, group_size=args.group_size)
+
+
+def _read_ids(path) -> set[str]:
+    """A file of one ID per line, as ``--case-ids`` lists them (blank lines and surrounding whitespace ignored)."""
+    return {line.strip() for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()}
 
 
 def _owned(root: Path) -> str | None:

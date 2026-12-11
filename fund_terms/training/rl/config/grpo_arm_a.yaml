@@ -42,7 +42,7 @@ gradient_checkpointing_kwargs:
 learning_rate: 2.0e-05                # LoRA GRPO start, unmeasured
 weight_decay: 0.01
 lr_scheduler_type: cosine
-warmup_steps: 10                      # the pilot copy (modal_app.py train --pilot) sets 0: 8 groups are one step
+warmup_steps: 3                       # the pilot copy (modal_app.py train --pilot) sets 0: 8 groups are one step
 seed: 1234                            # identical in both arms
 
 # --- Sequence Lengths ---
@@ -63,7 +63,7 @@ output_dir: /vol/rl/runs/grpo-arm-a
 run_name: grpo-arm-a
 save_steps: 1000                      # each save ~59 GiB (merged expert LoRA)
 eval_strategy: steps
-eval_steps: 50
+eval_steps: 31                         # one mid-run eval in a ~62-step epoch (1,000 groups x 4 rows / 64 rows per step)
 save_total_limit: 1
 save_only_model: true
 

@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from collect_rollouts import select_cases, stratum  # noqa: E402
+import soft_reward  # noqa: E402
 from task_score import case_gold, case_prompt, score_case_completions, task_score  # noqa: E402
 
 PROMPT = """Você é um revisor.
@@ -80,6 +81,43 @@ def test_unparseable_scores_zero():
 def test_missing_finding_halves_strict_f1():
     one = case([CONFLICT, MISSING])
     assert task_score(raw([CONFLICT]), case_gold(one), PROMPT) == 2.0 * 1 / (1 + 2)
+
+
+TIE_PROMPT = """Você é um revisor.
+
+[CONTEXTO REGULATÓRIO]
+# Ruleset t@2026-01-01
+
+[r-1] Um fundo deve cobrar taxa justa.
+[r-2] O resgate ocorre em D+1.
+[r-3] A taxa é divulgada.
+
+[DOCUMENTO]
+[c-1] O fundo paga o resgate em D+0.
+[c-2] A taxa é de 90%.
+
+Data de revisão: 2026-01-15"""
+
+
+def gap(provisions, question):
+    return {"type": "insufficient_information", "clause_id": "c-1", "document_evidence_ids": [],
+            "provision_ids": provisions, "question": question}
+
+
+def test_the_soft_findings_tie_order_is_the_task_scores():
+    """Provision overlap, not index order, decides which pair takes a slot: gold 0 with {r-1,r-2} and gold 1 with
+    {r-3}, predicted 0 with {r-1,r-3} and predicted 1 with {r-1,r-2}. Every pair but (1, 1) passes the level-4 checks,
+    so ascending (gold, predicted) index order matches only (0, 0) and one pair, while the task score's overlap-first
+    order matches (0, 1) and (1, 0)."""
+    gold = {"overall": "not_approvable",
+            "findings": [gap(["r-1", "r-2"], "Qual é a taxa justa?"), gap(["r-3"], "Qual é a taxa divulgada?")]}
+    answer = raw([gap(["r-1", "r-3"], "Qual é a taxa divulgada?"), gap(["r-1", "r-2"], "Qual é a taxa justa?")])
+
+    scored = soft_reward.score_answer(answer, gold, TIE_PROMPT)
+    level4 = sum(1 for level in scored["levels"] if level == 4)
+
+    assert level4 == 2
+    assert 2.0 * level4 / (scored["n_pred"] + scored["n_gold"]) == task_score(answer, gold, TIE_PROMPT) == 1.0
 
 
 def test_extra_finding_halves_strict_f1():

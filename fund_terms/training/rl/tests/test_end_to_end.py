@@ -7,6 +7,7 @@ import pytest
 from build_groups import file_sha256
 import build_groups as bg
 import collect_rollouts as cr
+import soft_reward as sr
 from conftest import RL_DIR, make_case, make_cases, read_jsonl, write_jsonl
 
 G = 4
@@ -32,7 +33,7 @@ def pipeline(tmp_path, mock_server, cases_path):
     missing, incomplete = rows[0]["case_id"], rows[1]["case_id"]
     rows = rows[1:]                                    # group 0: no WC row at all
     rows[0]["completions"] = rows[0]["completions"][:3]  # group 1: Halo dropped one completion
-    rows[0]["rewards"] = rows[0]["rewards"][:3]
+    rows[0]["flags"] = rows[0]["flags"][:3]
     write_jsonl(wc, rows)
     cli("merge", "--rollouts", out, "--cases", cases_path, "--wc-scored", wc, "--out-dir", d,
         "--cases-sha256", file_sha256(cases_path), "--allow-unverified")
@@ -52,7 +53,8 @@ def test_rewards_bounded_and_b_le_a(pipeline):
     a, b = read_jsonl(pipeline["d"] / "arm_a.jsonl"), read_jsonl(pipeline["d"] / "arm_b.jsonl")
     for ra, rb in zip(a, b):
         for x, y in zip(ra["rewards"], rb["rewards"]):
-            assert 0 <= y <= x <= 1
+            assert 0 <= x <= 1
+            assert -sr.WC_LAMBDA <= y <= x + 1e-12  # arm B subtracts the penalty, so it can be negative
 
 
 def test_rows_contain_only_expected_keys_and_prompt_shape(pipeline):
@@ -80,7 +82,9 @@ def test_report_counts(pipeline):
     assert sum(rep["by_stratum"].values()) == 7
     assert set(rep["equal_reward_groups"]) == {"arm_a", "arm_b"}
     assert rep["mean_reward"]["arm_b"] <= rep["mean_reward"]["arm_a"] + 1e-12
+    assert -sr.WC_LAMBDA <= rep["mean_reward"]["arm_b"] <= rep["mean_reward"]["arm_a"]
     assert 0 <= rep["mean_reward"]["arm_a"] <= 1
+    assert set(rep["flag_rates"]) == set(sr.POLICIES)
 
 
 def test_rollout_balance_and_single_turn_requests(pipeline):

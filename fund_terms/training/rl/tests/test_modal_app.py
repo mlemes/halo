@@ -10,7 +10,7 @@ modal_app = pytest.importorskip("modal_app")
 SOURCE = Path(modal_app.__file__).read_text(encoding="utf-8")
 
 
-def test_cpu_scoring_image_is_the_released_halo_image_without_a_pip_install():
+def test_the_cpu_image_is_the_released_halo_image_without_a_pip_install():
     assert "halo_cpu_image = modal.Image.from_registry(TRAIN_IMAGE)" in SOURCE
     assert modal_app.TRAIN_IMAGE == (
         "public.ecr.aws/whitecircle/halo@sha256:828187917641e74394a435d907de31fb69a8d3d579dc8cf974fc009e16f4040c"
@@ -31,11 +31,13 @@ def test_the_vllm_flags_are_the_evals_and_carry_no_tool_parser():
     assert not {"--enable-auto-tool-choice", "--tool-call-parser", "--tensor-parallel-size"} & set(flags)
 
 
-def test_the_score_step_expects_the_one_policy_by_default():
-    import inspect
-
-    assert inspect.signature(modal_app.score._raw_f_).parameters["expected_policies"].default == 1
-    assert "policies: int = 1" in SOURCE
+def test_the_score_step_refuses_with_the_local_merge_instructions():
+    """V3/V4 arm B needs one flag per policy per completion; the scalar scorer gives one reward, so the step refuses."""
+    with pytest.raises(SystemExit) as raised:
+        modal_app.score()
+    message = str(raised.value)
+    for phrase in ("bad_flags", "build_groups.py merge", "--case-ids", "modal volume put", "/vol/rl/groups/"):
+        assert phrase in message
 
 
 def test_rollouts_use_the_public_halo_vllm_image_without_a_pip_install():
@@ -56,24 +58,30 @@ def entrypoint(**kwargs):
     [
         (dict(step="rollouts", pilot=True, cases_sha256="a" * 64), "--revision"),
         (dict(step="rollouts", pilot=True, revision="ckpt-1"), "--cases-sha256"),
-        (dict(step="score", pilot=True, cases_sha256="a" * 64), "--active-policies"),
-        (dict(step="all", pilot=True, revision="ckpt-1", cases_sha256="a" * 64), "--active-policies"),
     ],
 )
-def test_entrypoint_refuses_missing_pins_and_confirmations(kwargs, message):
+def test_entrypoint_refuses_missing_pins(kwargs, message):
     with pytest.raises(SystemExit, match=message):
         entrypoint(**kwargs)
 
 
-def test_rollout_and_score_signatures_carry_the_pins():
+def test_the_score_step_refuses_before_launching_anything(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the score step must not launch a container")
+
+    monkeypatch.setattr(modal_app.rollouts, "remote", forbidden, raising=False)
+    monkeypatch.setattr(modal_app.groups_generation, "remote", forbidden, raising=False)
+    monkeypatch.setattr(modal_app.train, "remote", forbidden, raising=False)
+    with pytest.raises(SystemExit, match="bad_flags"):
+        entrypoint(step="score", pilot=True)
+
+
+def test_the_rollouts_signature_carries_the_pins():
     import inspect
 
     rollouts = inspect.signature(modal_app.rollouts._raw_f_)
     assert rollouts.parameters["revision"].default is inspect.Parameter.empty
     assert rollouts.parameters["cases_sha256"].default is inspect.Parameter.empty
-    score = inspect.signature(modal_app.score._raw_f_)
-    assert score.parameters["active_policies"].default is inspect.Parameter.empty
-    assert score.parameters["cases_sha256"].default is inspect.Parameter.empty
 
 
 # ------------------------------------------------------------------ round 3 (M3, H5): one generation, a verified export
@@ -93,37 +101,28 @@ def test_train_resolves_the_generation_once_and_checks_the_export_digest():
     assert "resolve_generation(groups)" in body and "check_export(report.get" in body and "generation.json" in body
 
 
-def test_score_takes_the_expected_digest_from_the_release_sums_and_returns_the_generation():
-    import inspect
-
-    body = inspect.getsource(modal_app.score._raw_f_)
-    assert "RELEASE_SUMS" in body and '"--release-sums"' in body and '"--export-dir"' in body
-    assert "--allow-unverified" not in body and "resolve_generation(out_dir)" in body
+def test_the_module_documents_the_local_merge_and_the_upload():
+    assert "build_groups.py merge --case-ids" in SOURCE
+    assert "modal volume put ft-rl <groups root> rl/groups/<tag>" in SOURCE
 
 
 # ------------------------------------------------------------------ round 6 (#4): input rollout tag vs output tag
 
 
-def test_a_per_policy_pass_reads_the_shared_rollouts_and_writes_under_its_own_tag(monkeypatch):
-    calls = {}
-
-    def fake_score(*args, **kwargs):
-        calls["score"] = args
-        return "/vol/rl/groups/policy-a/generations/g1"
-
-    monkeypatch.setattr(modal_app.score, "remote", fake_score, raising=False)
-    entrypoint(step="score", pilot=True, tag="policy-a", rollouts_tag="pilot", cases_sha256="a" * 64,
-               active_policies=1, policies=1)
-    cases, rollouts_path, tag = calls["score"][:3]
-    assert rollouts_path.endswith("/rollouts/pilot.jsonl")
-    assert tag == "policy-a"
+def test_a_collector_pass_reads_the_shared_rollouts_under_its_own_tag(monkeypatch):
+    calls = []
+    monkeypatch.setattr(modal_app.rollouts, "remote", lambda *a, **k: calls.append(a) or "ok")
+    entrypoint(step="rollouts", pilot=True, tag="policy-a", rollouts_tag="pilot", revision="r", cases_sha256="a" * 64)
+    [args] = calls
+    assert args[1].endswith("/rollouts/pilot.jsonl")
 
 
-def test_without_a_rollouts_tag_the_tag_names_both(monkeypatch):
-    calls = {}
-    monkeypatch.setattr(modal_app.score, "remote", lambda *a, **k: calls.setdefault("score", a) and "/g", raising=False)
-    entrypoint(step="score", pilot=True, tag="v3", cases_sha256="a" * 64, active_policies=3)
-    assert calls["score"][1].endswith("/rollouts/v3.jsonl") and calls["score"][2] == "v3"
+def test_without_a_rollouts_tag_the_tag_names_the_rollouts_file(monkeypatch):
+    calls = []
+    monkeypatch.setattr(modal_app.rollouts, "remote", lambda *a, **k: calls.append(a) or "ok")
+    entrypoint(step="rollouts", pilot=True, tag="v3", revision="r", cases_sha256="a" * 64)
+    [args] = calls
+    assert args[1].endswith("/rollouts/v3.jsonl")
 
 
 def test_rollouts_step_writes_the_rollouts_tag_file(monkeypatch):
@@ -133,18 +132,38 @@ def test_rollouts_step_writes_the_rollouts_tag_file(monkeypatch):
     assert calls["r"][1].endswith("/rollouts/pilot.jsonl")
 
 
-@pytest.mark.parametrize("step", ["rollouts", "all"])
-def test_entrypoint_passes_frozen_list_and_original_train_pin(monkeypatch, step):
+def test_entrypoint_passes_frozen_list_and_original_train_pin(monkeypatch):
     calls = []
     monkeypatch.setattr(modal_app.rollouts, "remote", lambda *a, **k: calls.append((a, k)))
-    monkeypatch.setattr(modal_app.score, "remote", lambda *a: "/groups")
-    monkeypatch.setattr(modal_app.train, "remote", lambda *a: "/trained")
-    entrypoint(step=step, pilot=True, revision="r", cases_sha256="a" * 64,
-               active_policies=3, case_ids="fund_terms/ids.txt")
+    entrypoint(step="rollouts", pilot=True, revision="r", cases_sha256="a" * 64, case_ids="fund_terms/ids.txt")
     [(args, kwargs)] = calls
     assert args[0] == modal_app.CASES_FILE
     assert args[6] == "a" * 64
     assert kwargs["case_ids"] == "fund_terms/ids.txt"
+
+
+def test_all_refuses_before_starting_rollouts(monkeypatch):
+    calls = []
+    monkeypatch.setattr(modal_app.rollouts, "remote", lambda *a, **k: calls.append(a) or "ok")
+    with pytest.raises(SystemExit, match="bad_flags"):
+        entrypoint(step="all", pilot=True, revision="r", cases_sha256="a" * 64)
+    assert calls == []
+
+
+def test_train_does_not_require_rollout_case_count(monkeypatch):
+    calls = []
+    monkeypatch.setattr(modal_app.groups_generation, "remote", lambda *a, **k: calls.append(("generation", a)) or "g")
+    monkeypatch.setattr(modal_app.train, "remote", lambda *a, **k: calls.append(("train", a)) or "ok")
+    entrypoint(step="train", tag="review", generation="g")
+    assert calls[0] == ("generation", (f"{modal_app.DATA_DIR}/groups/review",))
+    assert calls[1][0] == "train"
+
+
+def test_train_rejects_a_generation_with_a_stale_reward_spec():
+    import inspect
+
+    body = inspect.getsource(modal_app.train._raw_f_)
+    assert 'report.get("reward") != soft_reward.reward_spec()' in body
 
 
 @pytest.mark.parametrize(
@@ -175,17 +194,7 @@ def test_rollouts_forwards_optional_case_ids_to_collector(monkeypatch, case_ids,
         assert command[command.index("--case-ids") + 1] == expected
 
 
-def test_score_drops_groups_equal_in_both_arms():
-    import inspect
-
-    body = inspect.getsource(modal_app.score._raw_f_)
-    assert '"--drop-equal-groups"' in body
-
-
-def test_the_memory_test_can_keep_equal_reward_groups():
-    import inspect
-
-    body = inspect.getsource(modal_app.score._raw_f_)
-    assert "keep_equal_groups" in body and '"--drop-equal-groups"' in body
-    main_src = inspect.getsource(inspect.getmodule(modal_app.score._raw_f_)).split("def main(", 1)[1]
-    assert "keep_equal_groups: bool = False" in main_src.split(") -> None:", 1)[0]
+def test_the_merge_that_prices_the_arms_is_local():
+    """The arms are merged on the machine that holds the flags rows; no Modal step prices them."""
+    assert "def score() -> str:" in SOURCE
+    assert "secrets=[modal.Secret.from_name(\"whitecircle\")]" not in SOURCE

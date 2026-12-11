@@ -157,3 +157,9 @@ def test_a_future_cache_version_is_refused(tmp_path):
     path.write_text(json.dumps({"v": 99, "key": "k", "reward": 0.5}) + "\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="version 99"):
         wc.load_cache(path)
+
+
+def test_negative_cached_reward_is_loaded(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    path.write_text(json.dumps({"key": "k", "reward": -0.7, "extra": {}}) + "\n", encoding="utf-8")
+    assert wc.load_cache(path) == {"k": {"reward": -0.7, "extra": {}}}
