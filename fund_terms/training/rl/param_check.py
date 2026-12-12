@@ -116,7 +116,10 @@ def compare(base, trained, *, select=None) -> dict:
             if old.dtype == new.dtype:
                 same = torch.equal(old, new)
             else:
-                common = torch.result_type(old, new)
+                try:
+                    common = torch.result_type(old, new)
+                except RuntimeError:  # float8 dtypes have no promotion rule; float32 holds every float8 value exactly
+                    common = torch.float32
                 same = torch.equal(old.to(common), new.to(common))
             if same:
                 report["unchanged"] += 1
