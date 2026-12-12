@@ -46,16 +46,49 @@ def _index(directory) -> dict[str, Path]:
     return index
 
 
+class _ShardReader:
+    """Keep at most one open safetensors shard handle at a time, switching only when the shard path changes."""
+
+    def __init__(self, safe_open_fn):
+        self._safe_open = safe_open_fn
+        self._path: Path | None = None
+        self._ctx = None
+        self._handle = None
+
+    def get_tensor(self, path: Path, key: str):
+        if path != self._path:
+            self.close()
+            ctx = self._safe_open(str(path), framework="pt")
+            self._handle = ctx.__enter__()
+            self._ctx = ctx
+            self._path = path
+        return self._handle.get_tensor(key)
+
+    def close(self) -> None:
+        if self._ctx is not None:
+            ctx = self._ctx
+            self._ctx = None
+            self._handle = None
+            self._path = None
+            ctx.__exit__(None, None, None)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
 def compare(base, trained, *, select=None) -> dict:
     """Report on the tensors of ``base`` (restricted to keys where ``select(key)`` is true) against ``trained``.
 
     ``missing``: in base, absent from trained. ``shape_mismatch``: same key, another shape. ``nonfinite``: keys of
     trained with a NaN or inf. ``changed``/``unchanged``: counts over comparable keys.
 
-    Each tensor is read under a short-lived handle and compared in its own dtype: no ``.float()`` copy of a
-    ``lm_head`` or ``embed_tokens`` plane, and no handle kept open across the two checkpoints, so the comparison runs
-    in the small CPU container ``modal_app.CPU_CHECK_MEMORY`` sizes. Only a dtype difference casts one tensor, to the
-    dtype of the other."""
+    Keys are grouped by ``(base_shard, trained_shard)`` and at most one shard handle per side stays open at a time,
+    so sharded checkpoints are read with minimal FUSE opens without pinning every shard in memory. Same-dtype tensors
+    are compared directly with ``torch.equal`` (no ``.float()`` copy); mismatched dtypes are promoted via
+    ``torch.result_type`` so equal-width mismatches (such as ``fp16`` vs ``bf16``) never lose precision or overflow."""
     import torch
     from safetensors import safe_open
 
@@ -63,37 +96,40 @@ def compare(base, trained, *, select=None) -> dict:
     keys = [key for key in sorted(base_index) if select is None or select(key)]
     report = {"checked": len(keys), "changed": 0, "unchanged": 0, "missing": [], "shape_mismatch": [], "nonfinite": []}
 
-    def tensor(index, key):
-        with safe_open(str(index[key]), framework="pt") as handle:
-            return handle.get_tensor(key)
-
+    present = []
     for key in keys:
         if key not in trained_index:
             report["missing"].append(key)
-            continue
-        old, new = tensor(base_index, key), tensor(trained_index, key)
-        if old.shape != new.shape:
-            report["shape_mismatch"].append(key)
-            continue
-        if new.is_floating_point() and not bool(torch.isfinite(new).all()):
-            report["nonfinite"].append(key)
-        if old.dtype == new.dtype:
-            same = torch.equal(old, new)
-        elif old.numel() * old.element_size() <= new.numel() * new.element_size():
-            same = torch.equal(old.to(new.dtype), new)
         else:
-            same = torch.equal(new.to(old.dtype), old)
-        if same:
-            report["unchanged"] += 1
-        else:
-            report["changed"] += 1
+            present.append(key)
+    present.sort(key=lambda key: (str(base_index[key]), str(trained_index[key]), key))
+
+    with _ShardReader(safe_open) as base_reader, _ShardReader(safe_open) as trained_reader:
+        for key in present:
+            old = base_reader.get_tensor(base_index[key], key)
+            new = trained_reader.get_tensor(trained_index[key], key)
+            if old.shape != new.shape:
+                report["shape_mismatch"].append(key)
+                continue
+            if new.is_floating_point() and not bool(torch.isfinite(new).all()):
+                report["nonfinite"].append(key)
+            if old.dtype == new.dtype:
+                same = torch.equal(old, new)
+            else:
+                common = torch.result_type(old, new)
+                same = torch.equal(old.to(common), new.to(common))
+            if same:
+                report["unchanged"] += 1
+            else:
+                report["changed"] += 1
+
+    report["shape_mismatch"].sort()
+    report["nonfinite"].sort()
     report["extra"] = len([key for key in trained_index if key not in base_index and (select is None or select(key))])
     return report
 
 
-def require_change(base, trained, *, select=None, label: str = "parameters") -> dict:
-    """``SystemExit`` unless every selected base tensor is present with its shape and finite, and at least one differs."""
-    report = compare(base, trained, select=select)
+def _validate_report(report: dict, *, require_changed: bool, label: str) -> dict:
     problems = []
     if report["checked"] == 0:
         problems.append("no tensor matched the check")
@@ -103,11 +139,21 @@ def require_change(base, trained, *, select=None, label: str = "parameters") -> 
         problems.append(f"{len(report['shape_mismatch'])} changed shape, e.g. {report['shape_mismatch'][:3]}")
     if report["nonfinite"]:
         problems.append(f"{len(report['nonfinite'])} not finite, e.g. {report['nonfinite'][:3]}")
-    if not report["changed"]:
+    if require_changed and not report["changed"]:
         problems.append("no tensor differs from the base: the step did not change the weights")
     if problems:
         raise SystemExit(f"{label}: {'; '.join(problems)}")
     return report
+
+
+def require_finite(base, trained, *, select=None, label: str = "parameters") -> dict:
+    """``SystemExit`` unless every selected base tensor is present with its shape and finite."""
+    return _validate_report(compare(base, trained, select=select), require_changed=False, label=label)
+
+
+def require_change(base, trained, *, select=None, label: str = "parameters") -> dict:
+    """``SystemExit`` unless every selected base tensor is present with its shape and finite, and at least one differs."""
+    return _validate_report(compare(base, trained, select=select), require_changed=True, label=label)
 
 
 def latest_checkpoint(output_dir) -> Path | None:

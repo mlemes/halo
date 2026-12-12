@@ -215,24 +215,35 @@ def test_two_selected_cases_with_one_source_fail_the_identity_check():
     assert result["checks"][0]["value"]["duplicate_sources"] == [cases[0]["source_sha256"]]
 
 
+def _write_generation_dir(parent, rollouts, groups, report):
+    """Write a content-addressed generation directory named by ``build_groups._generation_id``."""
+    import build_groups as bg
+
+    staging = parent / "_staging"
+    staging.mkdir(parents=True, exist_ok=True)
+    _flat_arms(staging, rollouts, groups)
+    gen_id = bg._generation_id(staging / "arm_a.jsonl", staging / "arm_b.jsonl", report)
+    full_report = {**report, "generation": gen_id}
+    (staging / "report.json").write_text(json.dumps(full_report), encoding="utf-8")
+    target = parent / gen_id
+    staging.rename(target)
+    return target
+
+
 def test_a_flat_groups_dir_reports_verified_but_gates_on_the_reward_spec(tmp_path):
     cases, rollouts, flag_rows = world()
     groups, issues = gate.recompute(rollouts, cases, flag_rows, selected_for(cases))
     assert not any(issues.values())
-    for arm in ("a", "b"):
-        rows = [{"prompt": row["prompt"], "completions": row["completions"], "rewards": group[f"rewards_{arm}"]}
-                for row, group in zip(rollouts, groups, strict=True)]
-        (tmp_path / f"arm_{arm}.jsonl").write_text(
-            "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8"
-        )
     stale = dict(sr.reward_spec(), formula="v1")
-    (tmp_path / "report.json").write_text(json.dumps({"verified": True, "reward": stale}), encoding="utf-8")
-    result = gate.evaluate(rollouts, cases, flag_rows, selected_for(cases), groups_dir=tmp_path)
+    stale_dir = _write_generation_dir(tmp_path / "stale", rollouts, groups, {"verified": True, "reward": stale})
+    result = gate.evaluate(rollouts, cases, flag_rows, selected_for(cases), groups_dir=stale_dir)
     checks = {check["name"]: check for check in result["checks"]}
     assert result["passed"] is False and checks["G2.groups_dir_rewards"]["passed"] is False
     # Not yet verified: reported, not gating (the train path refuses an unverified generation itself).
-    (tmp_path / "report.json").write_text(json.dumps({"verified": False, "reward": sr.reward_spec()}), encoding="utf-8")
-    result = gate.evaluate(rollouts, cases, flag_rows, selected_for(cases), groups_dir=tmp_path)
+    unverified_dir = _write_generation_dir(
+        tmp_path / "unverified", rollouts, groups, {"verified": False, "reward": sr.reward_spec()}
+    )
+    result = gate.evaluate(rollouts, cases, flag_rows, selected_for(cases), groups_dir=unverified_dir)
     checks = {check["name"]: check for check in result["checks"]}
     assert result["passed"] is True and checks["G2.groups_dir_rewards"]["value"]["verified"] is False
 
@@ -279,7 +290,70 @@ def test_a_flat_generation_is_not_resolved(tmp_path, monkeypatch):
     _flat_arms(tmp_path, rollouts, groups)
 
     def forbidden(root):
-        raise AssertionError("a flat directory holding arm_a.jsonl is already one generation")
+        raise AssertionError("a flat directory holding arm_a.jsonl with no report.json is read flat")
 
     monkeypatch.setattr(gate, "resolve_generation", forbidden)
     assert gate.evaluate(rollouts, cases, flag_rows, selected_for(cases), groups_dir=tmp_path)["passed"] is True
+
+
+def test_groups_dir_with_report_json_calls_resolve_generation_and_refuses_tampering_or_rename(tmp_path):
+    """B4: whenever report.json exists in groups_dir, _groups_dir_check must call resolve_generation."""
+    cases, rollouts, flag_rows = world()
+    groups, issues = gate.recompute(rollouts, cases, flag_rows, selected_for(cases))
+    assert not any(issues.values())
+    gen_dir = _write_generation_dir(
+        tmp_path / "valid", rollouts, groups, {"verified": True, "reward": sr.reward_spec()}
+    )
+    assert gate.evaluate(rollouts, cases, flag_rows, selected_for(cases), groups_dir=gen_dir)["passed"] is True
+
+    # Renaming the directory breaks _check_content
+    renamed = tmp_path / "renamed-dir"
+    gen_dir.rename(renamed)
+    result = gate.evaluate(rollouts, cases, flag_rows, selected_for(cases), groups_dir=renamed)
+    checks = {check["name"]: check for check in result["checks"]}
+    assert result["passed"] is False and checks["G2.groups_dir_rewards"]["passed"] is False
+
+    # Tampering with report.json inside a properly named dir breaks _check_content
+    gen_dir2 = _write_generation_dir(
+        tmp_path / "tamper", rollouts, groups, {"verified": True, "reward": sr.reward_spec()}
+    )
+    rep = json.loads((gen_dir2 / "report.json").read_text(encoding="utf-8"))
+    rep["extra_tamper"] = 1
+    (gen_dir2 / "report.json").write_text(json.dumps(rep), encoding="utf-8")
+    result2 = gate.evaluate(rollouts, cases, flag_rows, selected_for(cases), groups_dir=gen_dir2)
+    checks2 = {check["name"]: check for check in result2["checks"]}
+    assert result2["passed"] is False and checks2["G2.groups_dir_rewards"]["passed"] is False
+
+
+def test_g3d_reports_non_approvable_contrast_and_approvable_unresolved_fact_rate():
+    """C9: informational diagnostics on G3d for non-approvable contrast and UNRESOLVED_FACT flag rate."""
+    cases, rollouts, flag_rows = world()
+    # Give the first approvable case a unique prompt so its transcript hash doesn't collide with other approvable rows,
+    # then flag UNRESOLVED_FACT on one of its two gate-passing approvable answers.
+    approvable_id = next(c["id"] for c in cases if "-approvable-" in c["id"])
+    unique_prompt = f"{PROMPT}\n\nProcesso: {approvable_id}"
+    for case in cases:
+        if case["id"] == approvable_id:
+            case["messages"][0]["content"] = unique_prompt
+    for row in rollouts:
+        if row["case_id"] == approvable_id:
+            row["prompt"] = [{"role": "user", "content": unique_prompt}]
+    for row in flag_rows:
+        if row["case_id"] == approvable_id:
+            row["prompt"] = [{"role": "user", "content": unique_prompt}]
+            row["flags"] = [flags((sr.UNRESOLVED_FACT,)), flags(), flags(), flags()]
+    result = gate.evaluate(rollouts, cases, flag_rows, selected_for(cases))
+    assert result["passed"] is True
+    g3d = next(check for check in result["checks"] if check["name"] == "G3d.arm_divergence")["value"]
+    sub = g3d["non_approvable_and_insufficient"]
+    # world() has (10 not_approvable + 4 insufficient_information) * 2 countries = 28 non-approvable groups (out of 32)
+    assert g3d["groups"] == 32
+    assert sub["groups"] == 28
+    assert sub["best_differs"] == 20
+    assert sub["best_differs_share"] == pytest.approx(20 / 28)
+    assert sub["median_abs_gap"] > 0.05
+    # 4 approvable groups * 2 gate-passing approvable answers each = 8; 1 flagged on UNRESOLVED_FACT -> 1/8
+    uf = g3d["approvable_unresolved_fact"]
+    assert uf["gate_passing_approvable"] == 8
+    assert uf["flagged"] == 1
+    assert uf["flag_rate"] == pytest.approx(1 / 8)

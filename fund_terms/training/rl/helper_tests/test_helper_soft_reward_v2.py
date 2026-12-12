@@ -50,11 +50,11 @@ def flags(flagged=()):
 
 
 def test_formula_and_reward_spec():
-    assert sr.FORMULA == "v2"
+    assert sr.FORMULA == "v3"
     spec = sr.reward_spec()
-    assert spec["formula"] == "v2"
+    assert spec["formula"] == "v3"
     assert spec["verdict_weight"] == 0.3 and spec["findings_weight"] == 0.7
-    assert spec["credit"] == [0.0, 0.5, 0.75, 1.0]
+    assert spec["credit"] == [0.0, 0.10, 0.35, 1.0]
     assert spec["policies"] == list(sr.POLICIES)
     # every arm-B weight is in the spec, so editing one without bumping FORMULA trips the stale-group check
     assert (spec["b_base"], spec["b_findings"], spec["b_verdict_discount"], spec["b_findings_discount"]) == (
@@ -156,3 +156,153 @@ def test_reward_b_applies_the_documented_formula_and_never_goes_negative():
     for flagging in (flags(), flags((RULE_CONFLICT,)), flags((RULE_CONFLICT, INTERNAL))):
         value = sr.reward_b(raw([CONFLICT], "not_approvable"), conflict_gold, PROMPT, flagging)
         assert 0.201 - 1e-12 <= value <= 1.0
+
+
+def test_v3_l3_grounding_and_credits_cap_loophole_answers_below_0_6():
+    """C7: ungrounded strict matches fall to L2 (0.10 -> reward_a 0.37), grounded non-L4 strict matches get L3
+    (0.35 -> reward_a 0.545), so every loophole example scores <= 0.6 while a fully grounded L4 answer scores 1.0."""
+    prompt_en = """[REGULATORY CONTEXT]
+[r-1] The fee must be at least 5%.
+[r-2] The custodian must be disclosed.
+
+[DOCUMENT]
+[c-1] The fund charges at most 1% on all shares.
+[c-2] The fund has not named a custodian.
+
+Review date: 2026-01-15"""
+
+    gold_missing = gold("insufficient_information", [{
+        "type": "insufficient_information",
+        "clause_id": "c-2",
+        "document_evidence_ids": [],
+        "provision_ids": ["r-2"],
+        "question": "Who is the custodian?",
+    }])
+    gold_conflict = gold("not_approvable", [{
+        "type": "conflict",
+        "clause_id": "c-1",
+        "document_evidence_ids": ["c-1"],
+        "provision_ids": ["r-1"],
+        "edit": {
+            "current_span": "The fund charges at most 1% on all shares.",
+            "replacement_span": "The fund charges at least 5% on all shares.",
+        },
+    }])
+
+    # 1. Irrelevant question (grounded strict match, fails per-pair question check -> L3)
+    irrelevant_q = sr.score_answer(
+        raw([{
+            "type": "insufficient_information",
+            "clause_id": "c-2",
+            "document_evidence_ids": [],
+            "provision_ids": ["r-2"],
+            "question": "What is the weather in Tokyo?",
+        }], "insufficient_information"),
+        gold_missing,
+        prompt_en,
+    )
+    assert irrelevant_q["levels"] == [3]
+    assert irrelevant_q["reward_a"] == pytest.approx(0.3 + 0.7 * 0.35)
+    assert irrelevant_q["reward_a"] <= 0.6
+
+    # 2. Empty question (strict fteval match, fails is_grounded -> falls to L2)
+    empty_q = sr.score_answer(
+        raw([{
+            "type": "insufficient_information",
+            "clause_id": "c-2",
+            "document_evidence_ids": [],
+            "provision_ids": ["r-2"],
+            "question": "",
+        }], "insufficient_information"),
+        gold_missing,
+        prompt_en,
+    )
+    assert empty_q["levels"] == [2]
+    assert empty_q["reward_a"] == pytest.approx(0.3 + 0.7 * 0.10)
+    assert empty_q["reward_a"] <= 0.6
+
+    # Bare stub on a no-provision gold also falls to L2
+    bare_gold = gold("insufficient_information", [{
+        "type": "insufficient_information",
+        "clause_id": "c-2",
+        "document_evidence_ids": [],
+        "provision_ids": [],
+        "question": "Who is the custodian?",
+    }])
+    bare_stub = sr.score_answer(
+        raw([{"type": "insufficient_information"}], "insufficient_information"),
+        bare_gold,
+        prompt_en,
+    )
+    assert bare_stub["levels"] == [2]
+    assert bare_stub["reward_a"] <= 0.6
+
+    # 3. Opposite edit: fabricated evidence -> ungrounded -> L2; grounded evidence -> L3
+    opposite_ungrounded = sr.score_answer(
+        raw([{
+            "type": "conflict",
+            "clause_id": "c-1",
+            "document_evidence_ids": ["fabricated quote not anywhere in filing"],
+            "provision_ids": ["r-1"],
+            "edit": {
+                "current_span": "The fund charges at most 1% on all shares.",
+                "replacement_span": "The fund charges at most 0.5% on all shares.",
+            },
+        }], "not_approvable"),
+        gold_conflict,
+        prompt_en,
+    )
+    assert opposite_ungrounded["levels"] == [2]
+    assert opposite_ungrounded["reward_a"] <= 0.6
+
+    opposite_grounded = sr.score_answer(
+        raw([{
+            "type": "conflict",
+            "clause_id": "c-1",
+            "document_evidence_ids": ["c-1"],
+            "provision_ids": ["r-1"],
+            "edit": {
+                "current_span": "The fund charges at most 1% on all shares.",
+                "replacement_span": "The fund charges at most 0.5% on all shares.",
+            },
+        }], "not_approvable"),
+        gold_conflict,
+        prompt_en,
+    )
+    assert opposite_grounded["levels"] == [3]
+    assert opposite_grounded["reward_a"] <= 0.6
+
+    # 4. 1-word span ("shares") with replacement_span: None (ungrounded -> L2) and with string replacement (L3)
+    one_word_null = sr.score_answer(
+        raw([{
+            "type": "conflict",
+            "clause_id": "c-1",
+            "document_evidence_ids": ["c-1"],
+            "provision_ids": ["r-1"],
+            "edit": {"current_span": "shares", "replacement_span": None},
+        }], "not_approvable"),
+        gold_conflict,
+        prompt_en,
+    )
+    assert one_word_null["levels"] == [2]
+    assert one_word_null["reward_a"] <= 0.6
+
+    one_word_grounded = sr.score_answer(
+        raw([{
+            "type": "conflict",
+            "clause_id": "c-1",
+            "document_evidence_ids": ["c-1"],
+            "provision_ids": ["r-1"],
+            "edit": {"current_span": "shares", "replacement_span": "units"},
+        }], "not_approvable"),
+        gold_conflict,
+        prompt_en,
+    )
+    assert one_word_grounded["levels"] == [3]
+    assert one_word_grounded["reward_a"] <= 0.6
+
+    # 5. Fully grounded L4 answers score 1.0
+    l4_missing = sr.score_answer(raw(gold_missing["findings"], "insufficient_information"), gold_missing, prompt_en)
+    l4_conflict = sr.score_answer(raw(gold_conflict["findings"], "not_approvable"), gold_conflict, prompt_en)
+    assert l4_missing["levels"] == [4] and l4_missing["reward_a"] == pytest.approx(1.0)
+    assert l4_conflict["levels"] == [4] and l4_conflict["reward_a"] == pytest.approx(1.0)

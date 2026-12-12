@@ -60,7 +60,7 @@ def make_case(case_id, verdict, country="BR", source=None):
         "version_label": "v1",
         "source_sha256": source or f"source-{case_id}",
         "messages": [
-            {"role": "user", "content": PROMPT},
+            {"role": "user", "content": f"{PROMPT}\n\nProcesso: {case_id}"},
             {"role": "assistant", "content": raw(GOOD[verdict])},
         ],
     }
@@ -261,3 +261,84 @@ def test_the_cli_reports_the_versions_of_the_selection(tmp_path):
     assert sg.main(["--rollouts", str(rp), "--cases", str(cp), "--out-dir", str(out),
                     "--per-country", "20", "--seed", "5"]) == 0
     assert json.loads((out / "selection.json").read_text())["versions"] == {"v1": 20}
+
+
+# ---------------------------------------------------------------- V5 review 2 (finding B4)
+
+
+def test_short_wc_row_does_not_crash_valid_flags_or_flag_ids_from_rows():
+    import build_groups as bg
+    from soft_reward import POLICIES
+
+    clean = {policy: False for policy in POLICIES}
+    case = make_case("BR-approvable-00", "approvable")
+    rollout = make_rollout(case)
+    # 4 flags but only 3 completions: must return False / skip, never raise ValueError in zip(..., strict=True)
+    assert bg._valid_flags([clean] * 4, [(), (), ()], 4) is False
+    short_wc = flags_row(case, [clean] * 4)
+    short_wc["completions"] = short_wc["completions"][:3]
+    assert sg.flag_ids_from_rows([short_wc], [rollout]) == set()
+    assert sg.flag_ids_from_rows([short_wc]) == set()
+
+
+def test_rank_groups_rejects_duplicate_case_id_and_duplicate_transcript_hash_rollouts():
+    cases, rollouts = world(counts=(4, 4, 4))
+    # duplicate case_id rollout
+    dup_case_id = cases[0]["id"]
+    extra_same_id = dict(rollouts[0], completions=[raw(GOOD["not_approvable"]), raw(WRONG["not_approvable"]),
+                                                   raw(WRONG["not_approvable"]), raw(WRONG["not_approvable"])])
+    # duplicate transcript_hash across two distinct case_ids (same prompt + completions)
+    cases[2]["messages"][0]["content"] = cases[1]["messages"][0]["content"]
+    rollouts[2]["prompt"] = rollouts[1]["prompt"]
+    rollouts[2]["completions"] = list(rollouts[1]["completions"])
+
+    ranked = sg.rank_groups(rollouts + [extra_same_id], cases)
+    ids = {row["case_id"] for rows in ranked.values() for row in rows}
+    assert dup_case_id not in ids
+    assert cases[1]["id"] not in ids and cases[2]["id"] not in ids
+    assert len(ids) == 12 - 3
+
+
+def test_select_groups_filters_overlength_prompts_and_completions_before_selection(tmp_path, monkeypatch):
+    cases, rollouts = world(counts=(15, 15, 15))
+    long_prompt_id = cases[0]["id"]
+    long_comp_id = cases[1]["id"]
+
+    def fake_measurer(prompt, finals):
+        text = prompt[0]["content"]
+        if long_prompt_id in text:
+            return 1000, [10, 10, 10, 10]
+        if long_comp_id in text:
+            return 100, [10, 500, 10, 10]
+        return 100, [10, 10, 10, 10]
+
+    ranked = sg.rank_groups(rollouts, cases, measurer=fake_measurer,
+                            max_prompt_tokens=500, max_completion_tokens=200)
+    ids = {row["case_id"] for rows in ranked.values() for row in rows}
+    assert long_prompt_id not in ids and long_comp_id not in ids
+    assert len(ids) == 43
+
+    selected, _ = sg.select_stratified(
+        rollouts, cases, None, 20, seed=0,
+        measurer=fake_measurer, max_prompt_tokens=500, max_completion_tokens=200,
+    )
+    selected_ids = {row["case_id"] for row in selected}
+    assert len(selected_ids) == 20 and long_prompt_id not in selected_ids and long_comp_id not in selected_ids
+
+    # CLI flags: caps require --tokenizer, and --tokenizer wires halo_measurer
+    rp = write_jsonl(tmp_path / "rollouts.jsonl", rollouts)
+    cp = write_jsonl(tmp_path / "cases.jsonl", cases)
+    out = tmp_path / "sel"
+    with pytest.raises(SystemExit) as raised:
+        sg.main(["--rollouts", str(rp), "--cases", str(cp), "--out-dir", str(out),
+                 "--per-country", "20", "--max-prompt-tokens", "500"])
+    assert raised.value.code != 0
+
+    seen_tok = []
+    monkeypatch.setattr(sg, "halo_measurer", lambda path: seen_tok.append(path) or fake_measurer)
+    assert sg.main(["--rollouts", str(rp), "--cases", str(cp), "--out-dir", str(out),
+                    "--per-country", "20", "--seed", "0", "--tokenizer", "/fake/tok",
+                    "--max-prompt-tokens", "500", "--max-completion-tokens", "200"]) == 0
+    assert seen_tok == ["/fake/tok"]
+    written = set((out / "selected.txt").read_text().splitlines())
+    assert len(written) == 20 and long_prompt_id not in written and long_comp_id not in written

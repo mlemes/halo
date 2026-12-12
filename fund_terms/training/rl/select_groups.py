@@ -19,6 +19,7 @@ A bucket with fewer eligible groups than its target, or a country whose chosen v
 
 Usage: select_groups.py --rollouts R --cases C --out-dir D --per-country N --seed S
        [--flags WC_FLAG_ROWS_JSONL] [--quota k=v,...] [--min-share k=v,...]
+       [--tokenizer PATH --max-prompt-tokens N --max-completion-tokens N]
 """
 import argparse
 import hashlib
@@ -37,6 +38,7 @@ from build_groups import (  # one definition of each merge rule, so selection ca
     _valid_flags,
     _wc_index,
     eligible_reason,
+    halo_measurer,
 )
 from collect_rollouts import read_jsonl
 from soft_reward import applicable_policies, reward_a
@@ -106,14 +108,22 @@ def _rank(rows: list[dict]) -> list[dict]:
     ]
 
 
-def rank_groups(rollouts, cases) -> dict[str, list[dict]]:
+def rank_groups(
+    rollouts,
+    cases,
+    *,
+    measurer=None,
+    max_prompt_tokens: int | None = None,
+    max_completion_tokens: int | None = None,
+) -> dict[str, list[dict]]:
     """``{country: [ranked group]}`` over the eligible groups, best first within each country.
 
     A group is one rollout row, priced with arm A's reward (:func:`soft_reward.reward_a`) on each completion.
     Its ``spread`` is the range of those rewards. A group is skipped when it fails ``build_groups.eligible_reason``
-    (not four completions, a missing or duplicated case, not on the train split, not prompted exactly), has no
-    country, or has a gold verdict none of the floors names; it is not eligible when its spread is under the
-    verdict's floor.
+    (not four completions, a missing or duplicated case, not on the train split, not prompted exactly), duplicates
+    another rollout's ``case_id`` or transcript hash (which ``merge`` and ``preflight_gate`` drop/reject), has no
+    country, has a gold verdict none of the floors names, has spread under the verdict's floor, or (when a
+    ``measurer`` is given) exceeds ``max_prompt_tokens`` or ``max_completion_tokens``.
     """
     rollouts, cases = _rows(rollouts), _rows(cases)
     by_id: dict = {}
@@ -121,10 +131,15 @@ def rank_groups(rollouts, cases) -> dict[str, list[dict]]:
     for case in cases:
         by_id[case.get("id")] = case
         counts[case.get("id")] += 1
+    rollout_case_counts = Counter(row.get("case_id") for row in rollouts)
+    rollout_hashes = [transcript_hash(row.get("prompt"), row.get("completions") or []) for row in rollouts]
+    rollout_hash_counts = Counter(rollout_hashes)
     eligible: dict[str, list[dict]] = defaultdict(list)
-    for rollout in rollouts:
+    for rollout, transcript in zip(rollouts, rollout_hashes, strict=True):
         case_id = rollout.get("case_id")
         if counts.get(case_id, 0) != 1:
+            continue
+        if rollout_case_counts.get(case_id, 0) != 1 or rollout_hash_counts[transcript] > 1:
             continue
         case = by_id[case_id]
         country = case.get("country")
@@ -149,6 +164,12 @@ def rank_groups(rollouts, cases) -> dict[str, list[dict]]:
         spread = max(rewards) - min(rewards)
         if spread + EPS < floor:
             continue
+        if measurer is not None:
+            prompt_tokens, completion_lengths = measurer(rollout["prompt"], finals)
+            if max_prompt_tokens is not None and prompt_tokens > max_prompt_tokens:
+                continue
+            if max_completion_tokens is not None and max(completion_lengths, default=0) > max_completion_tokens:
+                continue
         eligible[country].append({
             "country": country,
             "case_id": case_id,
@@ -205,14 +226,27 @@ def _weighted_pick(rng: random.Random, rows: list[dict]) -> int:
     return len(rows) - 1
 
 
-def select_stratified(rollouts, cases, flag_ids, per_country: int, quota: dict | None = None,
-                      seed: int = 0, min_share: dict | None = None) -> tuple[list[dict], dict]:
+def select_stratified(
+    rollouts,
+    cases,
+    flag_ids,
+    per_country: int,
+    quota: dict | None = None,
+    seed: int = 0,
+    min_share: dict | None = None,
+    *,
+    measurer=None,
+    max_prompt_tokens: int | None = None,
+    max_completion_tokens: int | None = None,
+) -> tuple[list[dict], dict]:
     """Select ``per_country`` groups per country by verdict quota and arm A spread.
 
     ``flag_ids`` restricts the pool to those case IDs (``None`` = no restriction); a path to White Circle flag rows
-    is read and validated with ``flag_ids_from_rows`` (a missing file is a ``FileNotFoundError``). Returns the
-    selected rows, sorted by country, then verdict, then case ID, and a report with ``seed``, ``per_country``,
-    ``quota``, ``min_share``, ``counts[country][verdict]`` and the per-version ``versions`` counts.
+    is read and validated with ``flag_ids_from_rows`` (a missing file is a ``FileNotFoundError``). With a
+    ``measurer`` (see :func:`build_groups.halo_measurer`) overlength prompts and completions are filtered before
+    selection under the same caps ``build_groups.merge`` enforces. Returns the selected rows, sorted by country,
+    then verdict, then case ID, and a report with ``seed``, ``per_country``, ``quota``, ``min_share``,
+    ``counts[country][verdict]`` and the per-version ``versions`` counts.
     """
     if per_country < 0:
         raise SelectionError(f"--per-country must be >= 0, got {per_country}")
@@ -225,7 +259,13 @@ def select_stratified(rollouts, cases, flag_ids, per_country: int, quota: dict |
     flag_ids = None if flag_ids is None else set(flag_ids)
     cases = _rows(cases)
     by_id = {case.get("id"): case for case in cases}
-    ranked = rank_groups(rollouts, cases)
+    ranked = rank_groups(
+        rollouts,
+        cases,
+        measurer=measurer,
+        max_prompt_tokens=max_prompt_tokens,
+        max_completion_tokens=max_completion_tokens,
+    )
 
     eligible: dict[str, list[dict]] = {}
     for country, rows in ranked.items():
@@ -342,6 +382,8 @@ def flag_ids_from_rows(wc_rows, rollouts=None) -> set:
         if key in ambiguous or case_id is None:
             continue
         completions = row.get("completions") or []
+        if not isinstance(completions, list) or len(completions) != GROUP_SIZE:
+            continue
         applicable = [applicable_policies(_text(completion)) for completion in completions]
         if not _valid_flags(row.get("flags"), applicable, GROUP_SIZE):
             continue
@@ -362,19 +404,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--flags", help="White Circle flag rows (JSONL); only those case IDs are eligible")
     parser.add_argument("--quota", help="verdict=share over the selection, e.g. not_approvable=0.55,...")
     parser.add_argument("--min-share", help="minimum verdict share per country, e.g. not_approvable=0.5,...")
+    parser.add_argument("--tokenizer", help="HF model directory whose tokenizer and config measure Halo's rendered lengths")
+    parser.add_argument("--max-prompt-tokens", type=int, help="drop groups whose prompt exceeds this cap before selection")
+    parser.add_argument("--max-completion-tokens", type=int, help="drop groups with a completion over this cap before selection")
     args = parser.parse_args(argv)
     if args.top is not None:
         parser.error("--top is gone: it took the first N of each country's ranking, so the approvable block filled "
                      "the list. Use --per-country N with --quota to spend the slots across verdicts.")
     if args.per_country is None:
         parser.error("--per-country N is required (the number of groups to select per country)")
+    capped = args.max_prompt_tokens is not None or args.max_completion_tokens is not None
+    if capped and not args.tokenizer:
+        parser.error("--max-prompt-tokens and --max-completion-tokens require --tokenizer")
     quota = _parse_pairs(args.quota, "quota", DEFAULT_QUOTA)
     min_share = _parse_pairs(args.min_share, "min-share", DEFAULT_MIN_SHARE)
     try:
         flag_ids = flag_ids_from_rows(args.flags, args.rollouts) if args.flags else None
+        measurer = halo_measurer(args.tokenizer) if args.tokenizer else None
         selected, report = select_stratified(
             args.rollouts, args.cases, flag_ids, args.per_country, quota=quota, seed=args.seed,
             min_share=min_share,
+            measurer=measurer,
+            max_prompt_tokens=args.max_prompt_tokens,
+            max_completion_tokens=args.max_completion_tokens,
         )
     except SelectionError as error:
         print(str(error), file=sys.stderr)

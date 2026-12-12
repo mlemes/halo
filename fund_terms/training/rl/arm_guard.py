@@ -77,14 +77,36 @@ def _splits(total: int, limits: list[int]):
             yield (amount, *rest)
 
 
-def optimizer_steps(groups: int, group_size: int, *, dp: int, batch_size: int = 1,
-                    gradient_accumulation_steps: int = 1) -> int:
-    """The optimizer steps ``groups`` groups of ``group_size`` rows make: one step per
-    ``dp * batch_size * gradient_accumulation_steps`` rows, rounded up (HF Trainer's step count)."""
-    per_step = dp * batch_size * gradient_accumulation_steps
-    if per_step <= 0:
+def optimizer_steps(
+    groups: int,
+    group_size: int,
+    *,
+    dp: int,
+    batch_size: int = 1,
+    gradient_accumulation_steps: int = 1,
+    unequal: int | None = None,
+    drop_degenerate_groups: bool = False,
+    test_size: float | None = None,
+) -> int:
+    """The optimizer steps Halo's ``MultiGroupSampler`` makes for ``groups`` groups of ``group_size`` rows.
+
+    Mirrors ``halo/trainers/grpo/offline/group_sampler.py``: under ``drop_degenerate_groups`` (with ``unequal``
+    given), only the unequal groups reach the sampler; ``test_size`` holds out ``ceil(test_size * groups)`` groups;
+    every DP rank is trimmed to ``per_rank_batches = (rows // dp) // batch_size`` (returning ``0`` when any rank
+    gets no full batch, where Halo raises); then HF Trainer runs ``ceil(per_rank_batches /
+    gradient_accumulation_steps)`` steps per epoch."""
+    if dp <= 0 or batch_size <= 0 or gradient_accumulation_steps <= 0 or group_size <= 0:
         return 0
-    return math.ceil(groups * group_size / per_step)
+    held_out = math.ceil(test_size * groups) if test_size else 0
+    if drop_degenerate_groups and unequal is not None:
+        train_groups = max(0, unequal - held_out)
+    else:
+        train_groups = max(0, groups - held_out)
+    rows = train_groups * group_size
+    per_rank_batches = (rows // dp) // batch_size
+    if per_rank_batches <= 0:
+        return 0
+    return math.ceil(per_rank_batches / gradient_accumulation_steps)
 
 
 def save_plan(steps: int, save_steps: int, save_total_limit: int | None) -> dict:
@@ -142,16 +164,12 @@ def training_outlook(
 
 
 def check_arm_can_learn(report: dict, arm: str, *, test_size: float | None, dp: int, batch_size: int = 1,
-                        drop_degenerate_groups: bool | None = None) -> dict:
-    """The worst-case outlook of ``arm`` ('a' or 'b'); ``SystemExit`` when it could train on no unequal group.
-
-    ``drop_degenerate_groups`` defaults to the report's own value, the setting the merge recorded for this data."""
+                        drop_degenerate_groups: bool = False) -> dict:
+    """The worst-case outlook of ``arm`` ('a' or 'b'); ``SystemExit`` when it could train on no unequal group."""
     kept, group_size = report.get("kept", 0), report.get("group_size", 0)
     unequal = report.get("unequal_reward_groups", {}).get(f"arm_{arm}", 0)
-    if drop_degenerate_groups is None:
-        drop_degenerate_groups = bool(report.get("drop_degenerate_groups", False))
     outlook = training_outlook(kept, unequal, group_size=group_size, test_size=test_size, dp=dp, batch_size=batch_size,
-                               drop_degenerate_groups=drop_degenerate_groups)
+                               drop_degenerate_groups=bool(drop_degenerate_groups))
     if outlook["rows_used"] == 0:
         raise SystemExit(
             f"arm {arm}: {outlook['rows']} training rows over {dp} ranks (batch {batch_size}) leave a rank with no "

@@ -14,10 +14,14 @@ things the failed round got wrong:
   verdict, answers that predict it when the gold agrees have a mean advantage above +0.20, and when the gold
   disagrees (where they exist) below -0.25; and arm B's best answer differs from arm A's in at least 10% of groups
   with a median per-answer advantage gap above 0.05.
-* With ``--groups-dir`` -- the directory is resolved through ``build_groups.resolve_generation`` (a directory that
-  itself holds ``arm_a.jsonl`` is that one generation), its ``report.json`` must carry this
-  reward spec, and the rewards in ``arm_a.jsonl`` / ``arm_b.jsonl`` are the recomputed ones, as a multiset of
-  sorted per-group reward tuples (tolerance 1e-9).
+* With ``--groups-dir`` -- the directory is resolved through ``build_groups.resolve_generation`` whenever
+  ``report.json`` exists or when given a groups root (verifying content digests and refusing tampered or renamed
+  directories; a bare directory holding ``arm_a.jsonl`` with no ``report.json`` is read directly as the local
+  smoke's flat layout), its ``report.json`` must carry this reward spec, and the rewards in ``arm_a.jsonl`` /
+  ``arm_b.jsonl`` are the recomputed ones, as a multiset of sorted per-group reward tuples (tolerance 1e-9).
+* Informational diagnostics on ``G3d.arm_divergence``: arm-B contrast (G3d values) on ``not_approvable`` +
+  ``insufficient_information`` groups only (excluding ``approvable`` groups where the consistency gate zeroes
+  findings), and the ``UNRESOLVED_FACT`` flag rate among gate-passing ``approvable`` answers.
 
 The CLI writes ``gate.json`` with ``{"passed": bool, "checks": [{"name", "passed", "value"}]}`` and exits 0 only
 when every check passes.
@@ -149,7 +153,7 @@ def recompute(rollouts, cases, flags, selected) -> tuple[list[dict], dict]:
             # merge drops such a row as bad_flags; accepting it here would gate a selection training cannot price.
             issues["bad_flags"].append(case_id)
             continue
-        rewards_a, rewards_b, predicted, gate, verdict_ok = [], [], [], [], []
+        rewards_a, rewards_b, predicted, gate, verdict_ok, unresolved_fact_flags = [], [], [], [], [], []
         for final, entry in zip(finals, entries, strict=True):
             try:
                 scored = soft_reward.score_answer(final, gold, prompt)
@@ -163,6 +167,7 @@ def recompute(rollouts, cases, flags, selected) -> tuple[list[dict], dict]:
                 predicted.append(None)
                 gate.append(False)
                 verdict_ok.append(False)
+                unresolved_fact_flags.append(False)
                 continue
             overall, _findings, _invalid = parse_answer(final)
             rewards_a.append(scored["reward_a"])
@@ -170,6 +175,7 @@ def recompute(rollouts, cases, flags, selected) -> tuple[list[dict], dict]:
             predicted.append(overall if scored["parsed"] else None)
             gate.append(bool(scored["parsed"] and scored["verdict"] and scored["consistent"]))
             verdict_ok.append(bool(scored["verdict"]))
+            unresolved_fact_flags.append(bool(entry.get(soft_reward.UNRESOLVED_FACT, False)))
         groups.append({
             "case_id": case_id,
             "country": case.get("country"),
@@ -179,6 +185,7 @@ def recompute(rollouts, cases, flags, selected) -> tuple[list[dict], dict]:
             "predicted": predicted,
             "gate": gate,
             "verdict_ok": verdict_ok,
+            "unresolved_fact_flags": unresolved_fact_flags,
         })
     return groups, issues
 
@@ -250,6 +257,22 @@ def _divergence(groups: list[dict]) -> dict:
     }
 
 
+def _approvable_unresolved_fact(groups: list[dict]) -> dict:
+    """Informational: ``UNRESOLVED_FACT`` flag rate among gate-passing ``approvable`` answers."""
+    total, flagged = 0, 0
+    for group in groups:
+        flags = group.get("unresolved_fact_flags") or [False] * len(group["gate"])
+        for predicted, ok, is_flagged in zip(group["predicted"], group["gate"], flags, strict=True):
+            if ok and predicted == "approvable":
+                total += 1
+                flagged += bool(is_flagged)
+    return {
+        "gate_passing_approvable": total,
+        "flagged": flagged,
+        "flag_rate": (flagged / total if total else 0.0),
+    }
+
+
 def _match_multiset(expected: list[tuple], actual: list[tuple], tol: float = TOL) -> tuple[bool, dict]:
     """Whether two collections of reward tuples match as multisets, each element within ``tol``."""
     detail = {"expected_groups": len(expected), "actual_groups": len(actual)}
@@ -279,7 +302,7 @@ def _groups_dir_check(groups: list[dict], groups_dir) -> dict:
     try:
         root = Path(groups_dir)
         report = None
-        if (root / "arm_a.jsonl").exists():
+        if (root / "arm_a.jsonl").exists() and not (root / "report.json").exists():
             flat = True
         else:
             flat = False
@@ -372,6 +395,14 @@ def evaluate(rollouts, cases, flags, selected, groups_dir=None, min_share: dict 
         and divergence["best_differs_share"] >= 0.10 - TOL
         and divergence["median_abs_gap"] > 0.05 + TOL
     )
+    non_approvable = [
+        group for group in groups if group.get("gold_overall") in ("not_approvable", "insufficient_information")
+    ]
+    divergence = {
+        **divergence,
+        "non_approvable_and_insufficient": _divergence(non_approvable),
+        "approvable_unresolved_fact": _approvable_unresolved_fact(groups),
+    }
     add("G3d.arm_divergence", divergence_ok, divergence)
 
     if groups_dir:

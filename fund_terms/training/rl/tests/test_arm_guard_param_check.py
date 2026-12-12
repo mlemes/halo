@@ -165,3 +165,19 @@ def test_latest_checkpoint_needs_a_layout_not_a_glob(tmp_path):
     safetensors_torch.save_file({"w": torch.ones(1)}, str(tmp_path / "checkpoint-9" / "stray.safetensors"))
     write(tmp_path / "checkpoint-2", {"w": torch.ones(1)})
     assert param_check.latest_checkpoint(tmp_path).name == "checkpoint-2"
+
+
+def test_param_check_promotes_fp16_vs_bf16_without_lossy_cast(tmp_path):
+    import param_check
+
+    # 1.001 in fp16 rounds to 1.0 in bf16; promoting via torch.result_type (fp32) detects the difference
+    base = write(tmp_path / "base", {"w": torch.tensor([1.001], dtype=torch.float16)})
+    trained = write(tmp_path / "trained", {"w": torch.tensor([1.0], dtype=torch.bfloat16)})
+    rep = param_check.compare(base, trained)
+    assert rep["changed"] == 1 and rep["unchanged"] == 0
+
+    # 70000.0 in bf16 overflows fp16 to inf; promoting via torch.result_type keeps it finite and distinct
+    base2 = write(tmp_path / "base2", {"w": torch.tensor([70000.0], dtype=torch.bfloat16)})
+    trained2 = write(tmp_path / "trained2", {"w": torch.tensor([1.0], dtype=torch.float16)})
+    rep2 = param_check.compare(base2, trained2)
+    assert rep2["changed"] == 1 and rep2["nonfinite"] == []

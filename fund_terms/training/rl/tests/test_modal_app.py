@@ -182,14 +182,17 @@ def test_train_rejects_a_generation_with_a_stale_reward_spec():
 )
 def test_rollouts_forwards_optional_case_ids_to_collector(monkeypatch, case_ids, expected):
     commands = []
+    reloads = []
     server = SimpleNamespace(terminate=lambda: None, wait=lambda **kwargs: None)
     monkeypatch.setattr(modal_app.subprocess, "Popen", lambda *a, **k: server)
     monkeypatch.setattr(modal_app, "_mkdirs", lambda *a: None)
     monkeypatch.setattr(modal_app, "_wait_for_server", lambda *a: None)
     monkeypatch.setattr(modal_app, "_run", lambda command, cwd: commands.append(command))
+    monkeypatch.setattr(modal_app.volume, "reload", lambda: reloads.append(True))
     monkeypatch.setattr(modal_app.volume, "commit", lambda: None)
     kwargs = {"case_ids": case_ids} if case_ids else {}
     modal_app.rollouts._raw_f_(modal_app.CASES_FILE, "/out", 8, 4, 0, "r", "a" * 64, **kwargs)
+    assert reloads == [True]
     [command] = commands
     assert command[command.index("--cases") + 1] == modal_app.CASES_FILE
     assert command[command.index("--cases-sha256") + 1] == "a" * 64
@@ -203,3 +206,16 @@ def test_the_merge_that_prices_the_arms_is_local():
     """The arms are merged on the machine that holds the flags rows; no Modal step prices them."""
     assert "def score() -> str:" in SOURCE
     assert "secrets=[modal.Secret.from_name(\"whitecircle\")]" not in SOURCE
+
+
+def test_memtest_requires_pilot_and_forwards_to_params_check(monkeypatch):
+    with pytest.raises(SystemExit, match="--memtest requires --pilot"):
+        entrypoint(step="train", arm="a", pilot=False, memtest=True)
+
+    calls = []
+    monkeypatch.setattr(modal_app.groups_generation, "remote", lambda *a, **k: "g")
+    monkeypatch.setattr(modal_app.cpu_checks, "remote", lambda *a, **k: calls.append((a, k)) or {"ok": True})
+    monkeypatch.setattr(modal_app.train, "remote", lambda *a, **k: "/attempt/out")
+    entrypoint(step="train", arm="a", pilot=True, memtest=True, tag="memtest")
+    assert calls[0][0][0] == "export" and calls[0][1]["pilot"] is True
+    assert calls[1][0][0] == "params" and calls[1][1]["memtest"] is True

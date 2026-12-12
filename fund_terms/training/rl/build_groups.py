@@ -99,6 +99,8 @@ def _valid_flags(flags, applicable: list[tuple], group_size: int) -> bool:
     the penalty but their values must still be bools."""
     if not isinstance(flags, list) or len(flags) != group_size:
         return False
+    if not isinstance(applicable, (list, tuple)) or len(applicable) != group_size:
+        return False
     for entry, policies in zip(flags, applicable, strict=True):
         if not isinstance(entry, dict):
             return False

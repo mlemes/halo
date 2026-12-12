@@ -20,11 +20,17 @@ Steps:
             layout as the arm configs set them. A 92,160-token prompt cap (98,304 with the 6,144 completion) is the
             row length SFT measured on this layout, so the 180 GB HBM of a B200 is the budget the arms are sized for.
             The CPU-only checks run in `cpu_checks`, a separate GPU-less function on the same Volume, called from
-            the local entrypoint: before training it resolves the generation and checks the export digest, the
-            report's `verified` flag and reward spec, the caps and the arm guard; after it, the parameter change.
+            the local entrypoint: before training it resolves the generation, checks the `report.json` fields
+            (`verified`, the reward spec, the generation id), the configs' caps against the counted `lengths`, the
+            arm guard and the save plan (`arm_guard.save_plan`), and only then hashes the export digest against the
+            V2 export; after training it checks the checkpoint (parameter change, or finite-only under `--pilot
+            --memtest`) before binding it in `generation.json` and committing.
 
-Pass `--n-cases` or `--pilot` only with `--step rollouts`. `--step all` is refused before it starts because scoring
-always refuses; run rollouts and train as separate steps around the local merge.
+Pass `--n-cases` only with `--step rollouts`. `--pilot` works with `--step rollouts` (8-case shakedown) and
+`--step train` (disables warmup, holdout split, eval and degenerate-group dropping); `--memtest` requires `--pilot`
+and skips only `param_check.require_change` while still requiring a finite checkpoint to exist. `--step all` is
+refused before it starts because scoring always refuses; run rollouts and train as separate steps around the local
+merge.
 
 No key or token is written in this file, and the CLI prints neither. The score step's White Circle calls are local
 now, so this app needs no `whitecircle` Secret.
@@ -206,6 +212,7 @@ def rollouts(
     kept cases (longest_ids.py) is a prompt-length memory and throughput test.
     `revision` is the immutable id of the export and is required; the manifest also records a digest of the mounted
     files (`--model-dir`) so the id cannot be reused for another export. `cases_sha256` pins the train case file."""
+    volume.reload()  # a warm container's view predates a newly uploaded case-ids file or export
     _mkdirs(f"{DATA_DIR}/rollouts")
     server = subprocess.Popen(VLLM_COMMAND, stdout=sys.stdout, stderr=sys.stderr)
     try:
@@ -280,16 +287,16 @@ def groups_generation(groups_root: str) -> str:
     memory=CPU_CHECK_MEMORY,
 )
 def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", generation: str = "",
-               pilot: bool = False) -> dict:
+               pilot: bool = False, memtest: bool = False) -> dict:
     """CPU-only Volume checks, outside the 8xB200 container: no GPU is requested.
 
     ``action='export'`` runs every check that needs the groups but no GPU before anything trains: it resolves the
-    generation directory, pins ``generation`` when one is requested, checks the groups' recorded export digest
-    against the V2 export and the ``report.json`` the train step will read (``verified``, the reward spec and the
-    generation id), the configs' caps against the counted ``lengths``, and the arm guard for each arm to train (the
-    pilot copy's config with ``--pilot``). ``action='params'`` reads the newest checkpoint under the attempt's output
-    directory, binds it in ``generation.json`` and requires at least one tensor to differ from the V2 export after
-    training. The local entrypoint calls both around ``train``.
+    generation directory, pins ``generation`` when one is requested, runs the cheap JSON guards first (``verified``,
+    the reward spec, the generation id, the configs' caps against the counted ``lengths``, the arm guard and
+    ``arm_guard.save_plan``), and only then hashes the ~60 GB V2 export against the groups' recorded export digest.
+    ``action='params'`` finds the newest checkpoint under the attempt's output directory, verifies it against the V2
+    export (``param_check.require_change``, or ``param_check.require_finite`` when ``memtest=True``) *before*
+    binding it in ``generation.json`` and committing the Volume. The local entrypoint calls both around ``train``.
     """
     volume.reload()  # a warm container's view predates the previous step's commit
     sys.path.insert(0, RL_DIR)
@@ -304,7 +311,6 @@ def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", gen
         if generation and generation != resolved:
             raise SystemExit(f"{target} resolves to generation {resolved}, not the requested {generation}")
         report = json.loads((data_dir / "report.json").read_text(encoding="utf-8"))
-        collect_rollouts.check_export(report.get("export_digest"), MODEL_DIR)
         train_attempt.require_verified(report)
         if report.get("reward") != soft_reward.reward_spec():
             raise SystemExit(f"{data_dir}/report.json has a reward spec that differs from the current soft_reward settings")
@@ -315,6 +321,7 @@ def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", gen
             raise SystemExit(f"arm must be 'a', 'b' or 'both', got {arm!r}")
         lengths = report.get("lengths")
         outlooks = {}
+        plans = {}
         for one in arms:
             spec = yaml.safe_load((Path(RL_DIR) / "config" / f"grpo_arm_{one}.yaml").read_text(encoding="utf-8"))
             if pilot:
@@ -329,12 +336,44 @@ def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", gen
                     f"max_completion_length {spec['max_completion_length']} was not the cap the groups were counted "
                     f"against ({lengths.get('completion_cap')}); rerun the score step"
                 )
+            drop_degen = bool(spec.get("drop_degenerate_groups", False))
+            batch_size = spec.get("per_device_train_batch_size", 1)
             outlooks[one] = arm_guard.check_arm_can_learn(
                 report, one, test_size=spec.get("test_size"), dp=TRAIN_GPUS,
-                batch_size=spec.get("per_device_train_batch_size", 1),
-                drop_degenerate_groups=spec.get("drop_degenerate_groups", False),
+                batch_size=batch_size,
+                drop_degenerate_groups=drop_degen,
             )
-        return {"generation": resolved, "export_digest": report.get("export_digest"), "outlook": outlooks}
+            steps = arm_guard.optimizer_steps(
+                report.get("kept", 0),
+                report.get("group_size", 0),
+                dp=TRAIN_GPUS,
+                batch_size=batch_size,
+                gradient_accumulation_steps=spec.get("gradient_accumulation_steps", 1),
+                unequal=report.get("unequal_reward_groups", {}).get(f"arm_{one}", 0),
+                drop_degenerate_groups=drop_degen,
+                test_size=spec.get("test_size"),
+            )
+            save_steps = 0 if spec.get("save_strategy") == "no" else int(spec.get("save_steps") or 0)
+            plan = arm_guard.save_plan(steps, save_steps, spec.get("save_total_limit"))
+            if steps <= 0 or not plan["kept"] or plan["kept"][-1] != steps:
+                raise SystemExit(
+                    f"arm {one}: final step {steps} is not saved (save_steps={save_steps}, "
+                    f"save_total_limit={spec.get('save_total_limit')}, plan={plan})"
+                )
+            if plan["rotated_out"]:
+                raise SystemExit(
+                    f"arm {one}: save_total_limit={spec.get('save_total_limit')} would rotate out planned saves "
+                    f"{plan['rotated_out']} over {steps} steps (save_steps={save_steps})"
+                )
+            plans[one] = plan
+        # Hash the ~60 GB export only after every cheap JSON, cap, arm_guard and save_plan check has passed.
+        collect_rollouts.check_export(report.get("export_digest"), MODEL_DIR)
+        return {
+            "generation": resolved,
+            "export_digest": report.get("export_digest"),
+            "outlook": outlooks,
+            "save_plan": plans,
+        }
     if action == "params":
         import param_check
         import train_attempt
@@ -342,10 +381,14 @@ def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", gen
         checkpoint = param_check.latest_checkpoint(target)
         if checkpoint is None:
             raise SystemExit(f"no safetensors checkpoint under {target}: the parameter-change check cannot run")
+        check_label = label or "checkpoint vs the V2 export"
+        if memtest:
+            result = param_check.require_finite(MODEL_DIR, checkpoint, label=check_label)
+        else:
+            result = param_check.require_change(MODEL_DIR, checkpoint, label=check_label)
         train_attempt.bind_checkpoint(Path(target).parent, checkpoint)
         volume.commit()
-        return {"checkpoint": str(checkpoint),
-                **param_check.require_change(MODEL_DIR, checkpoint, label=label or "checkpoint vs the V2 export")}
+        return {"checkpoint": str(checkpoint), **result}
     raise SystemExit(f"cpu_checks action must be 'export' or 'params', got {action!r}")
 
 
@@ -422,17 +465,19 @@ def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot:
     Path(config).write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
     train_attempt.write_generation(attempt, generation=resolved, groups=str(data_dir), export_digest=report["export_digest"])
     volume.commit()
-    _run(
-        [
-            "torchrun",
-            f"--nproc_per_node={TRAIN_GPUS}",
-            "scripts/training/grpo/offline.py",
-            config,
-        ],
-        cwd=REMOTE_REPO,
-        env=TORCHRUN_ENV,
-    )
-    volume.commit()
+    try:
+        _run(
+            [
+                "torchrun",
+                f"--nproc_per_node={TRAIN_GPUS}",
+                "scripts/training/grpo/offline.py",
+                config,
+            ],
+            cwd=REMOTE_REPO,
+            env=TORCHRUN_ENV,
+        )
+    finally:
+        volume.commit()
     return output_dir
 
 
@@ -441,6 +486,7 @@ def main(
     step: str,
     arm: str = "a",
     pilot: bool = False,
+    memtest: bool = False,
     seed: int = 1234,
     n_cases: int = 0,
     group_size: int = 0,
@@ -458,22 +504,26 @@ def main(
     (`rollouts/<rollouts-tag>.jsonl`), by default the same as `--tag`. The score step itself refuses: build the two
     arms locally and upload the groups root to `/vol/rl/groups/<tag>` (see `SCORE_REFUSAL`), then train on it.
 
-    Pass `--n-cases` or `--pilot` only for `--step rollouts`. `--arm both` trains a then b from one resolved
-    generation; `--generation <id>` pins it when an arm is
-    trained alone. `--pilot` uses the 8-case, group-size-4 shakedown: 8 train cases, 4 completions each, and a `pilot` tag on every
-    artifact so nothing a full run needs is overwritten. The train case file has to be on the Volume first.
-    `--case-ids PATH` selects the first requested IDs in file order. Use a checkout-relative path or an absolute
-    path under `/repo` or `/vol`. With no list, the collector samples with `--seed`.
+    Pass `--n-cases` only for `--step rollouts`. `--pilot` works for both `--step rollouts` (the 8-case,
+    group-size-4 shakedown, defaulting `--tag` to `pilot`) and `--step train` (disables warmup, holdout split, eval
+    and degenerate-group dropping via `pilot_spec`). `--memtest` requires `--pilot` and skips only
+    `param_check.require_change` after training, while still requiring a finite checkpoint to exist. `--arm both`
+    trains a then b from one resolved generation; `--generation <id>` pins it when an arm is trained alone. The
+    train case file has to be on the Volume first. `--case-ids PATH` selects the first requested IDs in file order.
+    Use a checkout-relative path or an absolute path under `/repo` or `/vol`. With no list, the collector samples
+    with `--seed`.
 
-    Memory test: `longest_ids.py` writes the eight longest kept train cases to an ID file, then
-    `--step rollouts --pilot --case-ids <ids>` collects them, and the arms are merged locally without dropping
-    equal-reward groups, uploaded, and trained with `--step train --arm both --pilot`; pass the same `--tag memtest`
-    so the shakedown artifacts stay apart.
+    Memory test: build a 16-case ID list (64 rows = 1 full optimizer step on 8 GPUs x 8 accumulation) of the longest
+    kept prompts under the cap that includes at least 1 group with unequal rewards in both arms (see README.md),
+    merge locally without dropping equal-reward groups, upload, and train with
+    `--step train --arm a --pilot --memtest --tag memtest` (or `--arm both`).
     """
     if step not in ("rollouts", "score", "train", "all"):
         raise SystemExit(f"--step must be rollouts, score, train or all, got {step!r}")
     if step == "all":
         raise SystemExit(SCORE_REFUSAL)
+    if memtest and not pilot:
+        raise SystemExit("--memtest requires --pilot")
     if TRAIN_ONLY and step == "rollouts":
         raise SystemExit("FT_RL_TRAIN_ONLY=1 declares rollouts without its vLLM image; unset it to collect rollouts")
     if arm not in ("a", "b", "both"):
@@ -504,7 +554,7 @@ def main(
         for one in ("a", "b") if arm == "both" else (arm,):
             output_dir = train.remote(one, generation_dir, run_tag, pilot, generation)
             print(output_dir)
-            print(cpu_checks.remote("params", output_dir, label=f"arm {one} vs the V2 export"))
+            print(cpu_checks.remote("params", output_dir, label=f"arm {one} vs the V2 export", memtest=memtest))
 
 
 if __name__ == "__main__":

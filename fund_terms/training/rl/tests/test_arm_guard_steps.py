@@ -44,9 +44,26 @@ def test_the_pilot_sizes_rows_from_the_unequal_groups_when_degenerate_ones_are_d
     assert (outlook["train_groups"], outlook["rows"], outlook["rows_used"]) == (2, 8, 8)
     assert outlook["min_unequal_groups_trained"] == 2
     with pytest.raises(SystemExit, match="no batch"):
-        arm_guard.check_arm_can_learn(report(64, 1, drop_degenerate_groups=True), "a", test_size=None, dp=8)
-    # the report's own setting is the default
+        arm_guard.check_arm_can_learn(report(64, 1), "a", test_size=None, dp=8, drop_degenerate_groups=True)
+    assert arm_guard.check_arm_can_learn(report(64, 2), "a", test_size=None, dp=8,
+                                         drop_degenerate_groups=True)["train_groups"] == 2
+    # a stale/nonexistent `drop_degenerate_groups` key in report is NOT read as the default (B5)
     assert arm_guard.check_arm_can_learn(report(64, 2, drop_degenerate_groups=True), "a",
-                                         test_size=None, dp=8)["train_groups"] == 2
+                                         test_size=None, dp=8)["train_groups"] == 64
     # without the drop, every kept group reaches the ranks and the guard sizes from them
     assert arm_guard.training_outlook(64, 2, group_size=4, test_size=None, dp=8)["train_groups"] == 64
+
+
+def test_optimizer_steps_mirrors_multi_group_sampler_equalization_and_degenerate_drop():
+    """B5: MultiGroupSampler equalizes ranks to (rows // dp) // batch_size and drops equal groups when configured."""
+    # 193 groups x 4 = 772 rows -> 772 // 8 = 96 batches/rank -> ceil(96 / 8) = 12 steps (not 13)
+    assert arm_guard.optimizer_steps(193, 4, dp=8, batch_size=1, gradient_accumulation_steps=8) == 12
+    # 1 group x 4 = 4 rows over 8 ranks -> 0 batches/rank (Halo raises) -> 0 steps (not 1)
+    assert arm_guard.optimizer_steps(1, 4, dp=8, batch_size=1, gradient_accumulation_steps=8) == 0
+    # drop_degenerate_groups=True sizes rows from unequal groups
+    assert arm_guard.optimizer_steps(192, 4, dp=8, batch_size=1, gradient_accumulation_steps=8,
+                                     unequal=64, drop_degenerate_groups=True) == 4
+    assert arm_guard.optimizer_steps(192, 4, dp=8, batch_size=1, gradient_accumulation_steps=8,
+                                     unequal=64, drop_degenerate_groups=False) == 12
+    assert arm_guard.optimizer_steps(192, 4, dp=8, batch_size=1, gradient_accumulation_steps=8,
+                                     unequal=1, drop_degenerate_groups=True) == 0

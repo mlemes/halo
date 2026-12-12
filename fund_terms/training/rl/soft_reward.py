@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The V2 (verdict-gated) rewards: partial credit for findings plus a White Circle term for arm B.
+"""The V3 (verdict-gated, grounded-L3) rewards: partial credit for findings plus a White Circle term for arm B.
 
 Arm A is ``0.0`` unless the answer parses, predicts the gold verdict and is consistent with it (see
 :func:`consistent`); then ``0.3 + 0.7 * soft findings F1``. Arm B is ``0.0`` under the same gate; then
@@ -12,9 +12,9 @@ negative. ``task_score.py`` stays the evaluation metric: a strict match (level 4
 
 Per (predicted, gold) finding pair of the same type, credit by the deepest level reached:
   L1 0.0   same type
-  L2 0.5   same clause_id (case-insensitive), or the lenient ``fteval.matching`` match
-  L3 0.75  strict ``fteval.matching`` match
-  L4 1.0   strict match that is also grounded and passes the task score's per-pair checks (the task score's match)
+  L2 0.10  same clause_id (case-insensitive), lenient ``fteval.matching`` match, or ungrounded strict match
+  L3 0.35  strict ``fteval.matching`` match that is also grounded (``task_score.is_grounded``)
+  L4 1.0   grounded strict match that also passes the task score's per-pair checks (the task score's match)
 Pairs are assigned greedily, highest level first, ties as ``task_score._assign`` breaks them (span similarity for a
 conflict gold, then shared provisions, then gold index, then predicted index), so the level-4 pairs it matches are
 exactly the ones the task score matches. ``soft = 2 * sum(CREDIT) / (predicted + gold)``, and 1.0 when both sides
@@ -28,8 +28,8 @@ import _paths  # noqa: F401
 import task_score as ts
 from fteval.matching import match_findings, parse_answer
 
-FORMULA = "v2"
-CREDIT = (0.0, 0.5, 0.75, 1.0)
+FORMULA = "v3"
+CREDIT = (0.0, 0.10, 0.35, 1.0)
 VERDICT_WEIGHT = 0.3
 FINDINGS_WEIGHT = 0.7
 WC_LAMBDA = 0.7
@@ -81,10 +81,11 @@ def pair_level(pred, gold, prompt: str, flat_prompt: str, known) -> int:
     if (_clause(pred) and _clause(pred) == _clause(gold)) or match["lenient"]:
         level = 2
     if match["strict"]:
-        level = 3
         try:
-            if ts.is_grounded(pred, prompt, known) and ts._pair_ok(pred, gold, flat_prompt, prompt):
-                level = 4
+            if ts.is_grounded(pred, prompt, known):
+                level = 3
+                if ts._pair_ok(pred, gold, flat_prompt, prompt):
+                    level = 4
         except ts._MALFORMED:
             pass
     return level

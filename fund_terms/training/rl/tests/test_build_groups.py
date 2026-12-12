@@ -101,8 +101,8 @@ def test_merge_report_clean_run():
     assert rep["unequal_reward_groups"] == {"arm_a": 1, "arm_b": 2}
     assert rep["mean_reward"]["arm_a"] == pytest.approx((2 + 4 + 0) / 12)
     assert rep["mean_reward"]["arm_b"] == pytest.approx((2 + (1 + 0.7055 + 0.411 + 1) + 0) / 12)
-    assert rep["reward"] == {"formula": "v2", "verdict_weight": 0.3, "findings_weight": 0.7,
-                             "credit": [0.0, 0.5, 0.75, 1.0], "wc_lambda": 0.7, "b_base": 0.30,
+    assert rep["reward"] == {"formula": "v3", "verdict_weight": 0.3, "findings_weight": 0.7,
+                             "credit": [0.0, 0.1, 0.35, 1.0], "wc_lambda": 0.7, "b_base": 0.30,
                              "b_findings": 0.70, "b_verdict_discount": 0.33, "b_findings_discount": 0.7,
                              "policies": list(POLICIES)}
     # applicable kept answers: two approvable (unresolved fact), four with a conflict finding (rule + internal)

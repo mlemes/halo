@@ -21,6 +21,30 @@ for _path in (str(RL_DIR), str(RL_DIR / "research")):
 import replay_rewards as rr  # noqa: E402
 import soft_reward as sr  # noqa: E402
 
+
+@contextlib.contextmanager
+def _v2_credit_for_replay():
+    """``research/replay_rewards.py`` (out of V3 scope) cross-checks ``sr.score_answer`` against ``rr.CREDIT_OLD``;
+    pin ``sr.CREDIT`` during its unit tests so the historical replay script is tested on the V2 tuple it expects."""
+    saved = sr.CREDIT
+    sr.CREDIT = rr.CREDIT_OLD
+    try:
+        yield
+    finally:
+        sr.CREDIT = saved
+
+
+try:
+    import pytest as _pytest
+except ImportError:
+    _pytest = None
+
+if _pytest is not None:
+    @_pytest.fixture(autouse=True)
+    def _pin_v2_credit_for_replay():
+        with _v2_credit_for_replay():
+            yield
+
 PROMPT = """[CONTEXTO REGULATÓRIO]
 [r-1] Um fundo deve cobrar taxa justa.
 [r-2] O resgate ocorre em D+1.
@@ -417,7 +441,8 @@ def test_the_markdown_repeats_only_numbers_the_json_holds():
 
 if __name__ == "__main__":
     checks = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
-    for check in checks:
-        check()
-        print(f"ok  {check.__name__}")
+    with _v2_credit_for_replay():
+        for check in checks:
+            check()
+            print(f"ok  {check.__name__}")
     print(f"{len(checks)} checks passed")
