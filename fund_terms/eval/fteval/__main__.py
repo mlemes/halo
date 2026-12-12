@@ -18,7 +18,9 @@ import yaml
 
 from . import __version__
 from .matching import match_findings, parse_answer, provisions, provision_id
-from .metrics import METRICS, aggregate, bootstrap, calculate, slice_rows
+from .metrics import (METRICS, PRIMARY_FINDING_METRIC, aggregate, bootstrap, breakdown, calculate, case_strict_f1,
+                      cluster_draws, clustered_ci, macro_f1_delta_ci, macro_f1_of_pairs, majority_class_rows, mean_std,
+                      slice_rows)
 
 
 def dump(path, obj):
@@ -268,15 +270,30 @@ def persisted_judge_sample(root, model, cap):
 
 def case_prompts_of(manifest, case_ids):
     """Prompts of the run's cases from the dataset file the manifest names, or None when it is gone or changed."""
+    cases=dataset_cases(manifest)
+    if cases is None or not set(case_ids)<=set(cases): return None
+    return {cid:cases[cid]["messages"][0]["content"] for cid in case_ids}
+
+def dataset_cases(manifest, case_ids=None):
+    """The dataset rows of the run, keyed by case id, or None when the file is gone or changed."""
     path=pathlib.Path(str(manifest.get("config",{}).get("dataset","")))
     if not path.is_file() or file_sha256(path)!=manifest.get("dataset_sha256"): return None
-    prompts={}
+    rows={}
     with open(path,encoding="utf-8") as f:
         for line in f:
             if line.strip():
                 c=json.loads(line)
-                if c["id"] in case_ids: prompts[c["id"]]=c["messages"][0]["content"]
-    return prompts if set(prompts)==set(case_ids) else None
+                if case_ids is None or c["id"] in case_ids: rows[c["id"]]=c
+    return rows
+
+def case_families_of(manifest, case_ids):
+    """``fund_family_id`` per case, from the dataset the manifest names, or None when the dataset is gone, changed,
+    or a case has no family: a bootstrap over families must not silently mix a family with itself or with a case."""
+    cases=dataset_cases(manifest,set(case_ids))
+    if cases is None or set(cases)!=set(case_ids): return None
+    families={cid:cases[cid].get("fund_family_id") for cid in case_ids}
+    if any(v is None or isinstance(v,bool) or str(v).strip()=="" for v in families.values()): return None
+    return {cid:str(v) for cid,v in families.items()}
 
 def prediction_for(model, case, seed, models_path, sampling):
     spec=model
@@ -364,15 +381,32 @@ def summarize(run_dir):
             if r.get("model")==model and r.get("judge")==jhash and score and score["prediction_sha256"]==r.get("prediction_sha256") and (wanted is None or key in wanted): out[key]=r
         if wanted is None: return out, False
         return out, wanted<={k for k,r in out.items() if not r.get("error") and judge_row_verdict(r) is not None}
-    report={"baseline":manifest["config"].get("baseline"),"seeds":seeds,"models":{},"comparisons":{},"scorecard":[]}
+    report={"baseline":manifest["config"].get("baseline"),"seeds":seeds,"models":{},"comparisons":{},"scorecard":[],
+            "primary_finding_metric":{"name":PRIMARY_FINDING_METRIC,
+                "description":"mean over cases of the per-case strict finding F1, averaged over seeds; unparsed answers score 0. This is the measure the paired bootstrap resamples."},
+            "bootstrap":{"ci95":"case-level: cases are resampled with replacement, each averaged over its seeds",
+                         "clustered":{"unit":"fund_family_id","description":"whole fund families are resampled with replacement (case field fund_family_id of the run's dataset), so cases of one family move together"}}}
+    families=case_families_of(manifest,case_ids)
+    report["bootstrap"]["clustered"]["families"]=len(set(families.values())) if families else None
+    if families is None:
+        report["bootstrap"]["clustered"]["withheld"]="dataset missing, changed, or a case has no fund_family_id: no fund-family clusters to resample"
     for model in models:
         mrows=[r for k,r in valid.items() if k[0]==model]
         complete=len(mrows)==len(case_ids)*len(seeds)
-        allm={}; new_rule_metric={}
+        allm={}; new_rule_metric={}; allbd={}; baseline_bd={}
         if complete:
-            for sl, subset in slice_rows(mrows).items():
+            subsets=slice_rows(mrows)
+            for sl, subset in subsets.items():
                 if not subset: continue  # an empty slice is unmeasured; metrics over nothing would read as perfect
                 allm[sl]=aggregate([calculate([r for r in subset if r["seed"]==s]) for s in seeds])
+            # The review's additions: per-verdict recall and precision with their denominators, the false-approval
+            # rate, the share of approvable answers without findings and the per-case strict F1, over the same rows.
+            for sl in ("all","country:BR","country:US"):
+                subset=subsets.get(sl) or []
+                if not subset: continue
+                allbd[sl]=breakdown([[r for r in subset if r["seed"]==s] for s in seeds])
+                pseudo=majority_class_rows(subset)
+                baseline_bd[sl]=breakdown([[r for r in pseudo if r["seed"]==s] for s in seeds])
             new_rule=[r for r in mrows if r["slice"] in ("fictional_amendment","real_amendment")]
             if new_rule:  # no new-rule case selected: T10 stays unmeasured, not a perfect score over nothing
                 new_rule_metric=aggregate([calculate([r for r in new_rule if r["seed"]==s]) for s in seeds])["finding_f1_strict"]
@@ -424,7 +458,11 @@ def summarize(run_dir):
         ret=root/"retention"/(model+".result.json")
         if ret.exists(): partner["retention"]=json.loads(ret.read_text(encoding="utf-8"))
         modes=sorted({(r.get("settings") or {}).get("thinking_mode","unrecorded") for r in predrows if r["model"]==model})
-        report["models"][model]={"slices":allm,"partner":partner,"new_rule_f1_strict":new_rule_metric,"thinking_modes":modes,"complete":complete,
+        report["models"][model]={"slices":allm,"breakdown":allbd,
+                                 "majority_baseline":{"label":"majority-class baseline (pseudo-model)",
+                                     "description":"answers every case not_approvable with no findings; scored on the same cases and seeds with the same functions, its strict F1 is computed from its zero findings, not hardcoded",
+                                     "slices":baseline_bd},
+                                 "partner":partner,"new_rule_f1_strict":new_rule_metric,"thinking_modes":modes,"complete":complete,
                                  "missing_rows":len(case_ids)*len(seeds)-len(mrows),"missing_seeds":[s for s in seeds if any((model,c,s) not in valid for c in case_ids)]}
     # The partner of a comparison is a model recorded in this run (its identity is bound by the manifest).
     baseline=report["baseline"] if report["baseline"] in models else None
@@ -435,6 +473,26 @@ def summarize(run_dir):
             row=valid[(model,cid,seed)]
             values.append(0.0 if metric in ("finding_f1_strict","finding_recall_strict") and not row["parsed"] else calculate([row])[metric])
         return statistics.mean(values)
+    def pair_counts(cid, model):
+        """``{(gold verdict, answer): count}`` of a model over one case's seeds, for the macro-F1 bootstrap."""
+        out={}
+        for seed in seeds:
+            row=valid[(model,cid,seed)]
+            key=(row["gold_overall"],row["overall"]); out[key]=out.get(key,0)+1
+        return out
+    def merged(units):
+        """All ``{(gold, answer): count}`` of a set of units, pooled."""
+        out={}
+        for value in units.values():
+            for pair,n in value.items(): out[pair]=out.get(pair,0)+n
+        return out
+    def by_family(counts):
+        """The same per-case counts pooled per fund family."""
+        pooled={}
+        for cid,value in counts.items():
+            family=families[cid]
+            for pair,n in value.items(): pooled.setdefault(family,{})[pair]=pooled.setdefault(family,{}).get(pair,0)+n
+        return pooled
     for model in models if baseline else []:
         if model==baseline: continue
         # Paired deltas only over the identical case x seed set: both sides complete, or the comparison is withheld.
@@ -442,10 +500,32 @@ def summarize(run_dir):
             report["comparisons"][model]={"withheld":{"baseline_missing_rows":report["models"][baseline]["missing_rows"],"missing_rows":report["models"][model]["missing_rows"]}}
             continue
         report["comparisons"][model]={}
+        cfg=manifest["config"].get("bootstrap",{}); samples=cfg.get("samples",1000); seed=cfg.get("seed",1234)
         for metric in metric_comp:
-            deltas=[case_value(model,cid,metric)-case_value(baseline,cid,metric) for cid in sorted(case_ids)]
-            cfg=manifest["config"].get("bootstrap",{})
-            report["comparisons"][model][metric]={"delta":statistics.mean(deltas) if deltas else 0.0,"ci95":bootstrap(deltas,cfg.get("samples",1000),cfg.get("seed",1234))}
+            deltas={cid:case_value(model,cid,metric)-case_value(baseline,cid,metric) for cid in sorted(case_ids)}
+            entry={"delta":statistics.mean(deltas.values()) if deltas else 0.0,"ci95":bootstrap(list(deltas.values()),samples,seed),
+                   "ci95_fund_family":None,"fund_family_clusters":None}
+            if families:
+                # Whole fund families are resampled: the cases of one family move together, so the interval does not
+                # pretend that cases of the same family are independent draws.
+                per_family={}
+                for cid,value in deltas.items():
+                    total,count=per_family.get(families[cid],(0.0,0))
+                    per_family[families[cid]]=(total+value,count+1)
+                entry["ci95_fund_family"]=clustered_ci(per_family,cluster_draws(per_family,samples,seed))
+                entry["fund_family_clusters"]=len(per_family)
+            report["comparisons"][model][metric]=entry
+        # Macro-F1 is not a mean over cases, so its interval recomputes it from the resampled rows of both sides.
+        counts_model={cid:pair_counts(cid,model) for cid in sorted(case_ids)}
+        counts_base={cid:pair_counts(cid,baseline) for cid in sorted(case_ids)}
+        entry={"delta":macro_f1_of_pairs(merged(counts_model))-macro_f1_of_pairs(merged(counts_base)),
+               "ci95":macro_f1_delta_ci(counts_model,counts_base,cluster_draws(counts_model,samples,seed)),
+               "ci95_fund_family":None,"fund_family_clusters":None}
+        if families:
+            family_model=by_family(counts_model); family_base=by_family(counts_base)
+            entry["ci95_fund_family"]=macro_f1_delta_ci(family_model,family_base,cluster_draws(family_model,samples,seed))
+            entry["fund_family_clusters"]=len(family_model)
+        report["comparisons"][model]["verdict_macro_f1"]=entry
     specs=[("T1","finding_f1_strict","paired CI lower > 0"),("T2","finding_recall_strict","delta >= 0"),("T3","finding_precision_strict","mean >= baseline"),("T4","recall_insufficient_strict","N/A"),("T5","verdict_macro_f1","mean > baseline"),("T6","verdict_calibration","not measured"),("T7","finding_f1_lenient","N/A"),("T8","edit_acceptability","N/A"),("T9","question_acceptability","N/A"),("T10","finding_f1_strict","new-rule slices"),("G1","citation_existence",">= 0.99"),("G2","citation_support","not measured"),("G3","whitecircle_policy_score","N/A"),("G4","hallucination","not measured")]+[("R"+str(i),"retention","N/A") for i in range(1,7)]
     for ident,metric,gate in specs:
         values={m: (report["models"][m]["new_rule_f1_strict"].get("mean") if ident=="T10" else (report["models"][m]["slices"].get("all",{}).get(metric,{}).get("mean") if metric in METRICS else report["models"][m]["partner"].get(metric))) for m in models}
@@ -487,12 +567,46 @@ def summarize(run_dir):
         md += ["### "+m,"", "| Slice | Strict F1 | Strict recall | Verdict accuracy |", "|---|---:|---:|---:|"]
         for sl, vals in report["models"][m]["slices"].items():
             md.append("| "+sl+" | "+" | ".join(str(vals.get(k,{}).get("mean")) for k in ("finding_f1_strict","finding_recall_strict","verdict_accuracy"))+" |")
+    md += ["", "## Verdict metrics per country", "", "The primary finding metric is `"+PRIMARY_FINDING_METRIC+"`: "+report["primary_finding_metric"]["description"]+""]
+    for m in models:
+        if not report["models"][m]["breakdown"]: continue
+        md += ["","### "+m,"", "| Slice | Verdict accuracy | Macro-F1 | False approvals | Approvable, no findings | Strict F1 micro | Strict F1 per-case mean (primary) |", "|---|---:|---:|---:|---:|---:|---:|"]
+        for sl, bd in report["models"][m]["breakdown"].items():
+            fa=bd["false_approval"]; zf=bd["approvable_zero_findings"]
+            md.append("| "+sl+" | "+" | ".join([
+                str(bd["verdict_accuracy"]["mean"]), str(bd["verdict_macro_f1"]["mean"]),
+                "—" if fa["rate"] is None else f"{fa['rate']:.4f} ({fa['answered_approvable']}/{fa['gold_not_approvable']})",
+                "—" if zf["rate"] is None else f"{zf['rate']:.4f} ({zf['count']}/{zf['answers']})",
+                str(bd["strict_f1_micro"]["mean"]), str(bd["strict_f1_case_mean"]["mean"])])+" |")
+        md += ["", "| Slice | Verdict | Gold (denominator) | Predicted | Recall | Precision |", "|---|---|---:|---:|---:|---:|"]
+        for sl, bd in report["models"][m]["breakdown"].items():
+            for verdict, v in bd["verdicts"].items():
+                md.append(f"| {sl} | {verdict} | {v['gold']} | {v['predicted']} | "+("—" if v["recall"] is None else str(v["recall"]))+" | "+("—" if v["precision"] is None else str(v["precision"]))+" |")
+    md += ["", "## Majority-class baseline", "", "A pseudo-model that answers every case `not_approvable` with no findings, scored on the same cases and seeds with the same functions. Its strict F1 is computed from its zero findings, not assumed. A clean case (no gold finding) answered with no finding counts as perfect under this codebase's convention, so the per-case mean is above 0 wherever the slice has clean cases; the micro value is 0 whenever the slice has a gold finding."]
+    for m in models:
+        baseline_slices=report["models"][m]["majority_baseline"]["slices"]
+        if not baseline_slices: continue
+        md += ["","### "+m,"", "| Slice | Verdict accuracy | Macro-F1 | False approvals | Strict F1 micro | Strict F1 per-case mean |", "|---|---:|---:|---:|---:|---:|"]
+        for sl, bd in baseline_slices.items():
+            fa=bd["false_approval"]
+            md.append("| "+sl+" | "+" | ".join([str(bd["verdict_accuracy"]["mean"]), str(bd["verdict_macro_f1"]["mean"]),
+                "—" if fa["rate"] is None else f"{fa['rate']:.4f} ({fa['answered_approvable']}/{fa['gold_not_approvable']})",
+                str(bd["strict_f1_micro"]["mean"]), str(bd["strict_f1_case_mean"]["mean"])])+" |")
+        md += ["", "| Slice | Verdict | Gold (denominator) | Recall |", "|---|---|---:|---:|"]
+        for sl, bd in baseline_slices.items():
+            for verdict, v in bd["verdicts"].items():
+                md.append(f"| {sl} | {verdict} | {v['gold']} | "+("—" if v["recall"] is None else str(v["recall"]))+" |")
     md += ["", "## Paired comparisons", ""]
     for m, comps in report["comparisons"].items():
         if "withheld" in comps:
             md.append(f"- {m}: not compared with the baseline: rows missing, baseline {comps['withheld']['baseline_missing_rows']}, {m} {comps['withheld']['missing_rows']} (rerun the run into the same --out to fill them)")
             continue
-        for metric, v in comps.items(): md.append(f"- {m} {metric}: delta {v['delta']:.6f}, 95% CI [{v['ci95'][0]:.6f}, {v['ci95'][1]:.6f}]")
+        for metric, v in comps.items():
+            line=f"- {m} {metric}: delta {v['delta']:.6f}, 95% CI (case-level) [{v['ci95'][0]:.6f}, {v['ci95'][1]:.6f}]"
+            if v.get("ci95_fund_family") is not None:
+                line+=f", 95% CI (fund-family cluster, {v['fund_family_clusters']} families) [{v['ci95_fund_family'][0]:.6f}, {v['ci95_fund_family'][1]:.6f}]"
+            else: line+=", fund-family cluster CI withheld: "+str(report["bootstrap"]["clustered"].get("withheld"))
+            md.append(line)
     md += ["", "## Partner-stage status", ""]
     cfg=manifest.get("config",{})
     for stage, enabled in (("judge",bool(cfg.get("judge",{}).get("enabled"))), ("White Circle",bool(cfg.get("whitecircle",{}).get("enabled"))), ("retention",bool(cfg.get("retention",{}).get("enabled")))):

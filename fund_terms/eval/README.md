@@ -152,12 +152,28 @@ These are summaries; SPEC.md §5–7 has the full definitions.
 - An answer that does not parse gets no credit.
 - The paired comparison uses a 95% bootstrap CI over cases, with each case averaged over seeds.
 
+## Verdict, baseline and clustered-bootstrap additions
+
+`report` adds these to `report.json` without changing any value it already wrote (`report.md` gains matching sections):
+
+| Where | Field | Content |
+|---|---|---|
+| top level | `primary_finding_metric` | `strict_f1_case_mean` — the mean over cases of the per-case strict finding F1, averaged over seeds, unparsed answers scoring 0. This is the measure the paired bootstrap resamples. |
+| top level | `bootstrap` | Labels the two units: `ci95` is the case-level interval (kept as it was), `clustered` is the resampling of whole fund families (`unit`, `families`, or `withheld` with the reason). |
+| `models.<model>.breakdown` | `all`, `country:BR`, `country:US` | `verdicts` (per verdict: `gold` = recall denominator, `predicted` = precision denominator, `correct`, `recall`, `precision`; a rate with an empty denominator is `null`), `verdict_accuracy`, `verdict_macro_f1`, `false_approval` (gold not approvable, answered approvable, rate with its denominator), `approvable_zero_findings` (share of answers that say approvable and cite no finding), `strict_f1_micro` and `strict_f1_case_mean`, each with `per_seed`, `mean` and `std`. |
+| `models.<model>.majority_baseline` | `label`, `description`, `slices` | A pseudo-model that answers every case `not_approvable` with no findings, scored on the same cases and seeds with the same functions (verdict accuracy, macro-F1, per-verdict recall, false-approval rate, both strict F1s). Its strict F1 is computed from its zero findings, not hardcoded. |
+| `comparisons.<model>.<metric>` | `ci95_fund_family`, `fund_family_clusters` | The same paired delta, with a 95% CI that resamples whole fund families (case field `fund_family_id` of the run's dataset) instead of individual cases, so cases of one family move together. `ci95` stays the case-level interval. `verdict_macro_f1` is added as a fourth comparison whose interval recomputes macro-F1 from the resampled rows of both sides. `ci95_fund_family` is `null` when the dataset is gone or changed or a case has no `fund_family_id`; the reason is in `bootstrap.clustered.withheld`.
+
+Both bootstraps draw from `bootstrap.seed` in the eval config and are deterministic, so `report` stays a byte-identical rebuild.
+
+Notes on reading the breakdown. Rates pool the rows of every seed, so their denominators are case × seed rows. Under this codebase's convention a case with no gold finding answered with no finding is perfect (precision and recall 1), so the majority-class baseline's `strict_f1_case_mean` is above 0 wherever the slice has clean cases, while its `strict_f1_micro` is 0 whenever the slice has a gold finding; both are computed from its rows. A verdict with no gold case and no answer has an empty denominator, so its recall and precision are `null`, not 0.
+
 ## Tests
 
 ```sh
 python3 -m pytest -q tests tests_acceptance
 ```
 
-`tests_acceptance/` holds the black-box acceptance suite. A separate test-writer model wrote it from SPEC.md before the implementation existed. It needs the local fixtures.
+`tests_acceptance/` holds the black-box acceptance suite. A separate test-writer model wrote it from SPEC.md before the implementation existed. It needs the local fixtures. `tests/test_review_metrics.py` covers the breakdown, the majority-class baseline, the primary metric and both bootstrap units, and builds its own rows from the real schemas so it needs no fixtures.
 
 An earlier harness benchmark used mock answers (1,570 cases × 3 seeds × 2 models, no network): `run` took 105 s at 1.9 GB peak memory, and `report` took 1.9 s. Answers equal to gold score 1.0 on every metric.
