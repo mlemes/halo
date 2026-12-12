@@ -54,7 +54,9 @@ def test_rewards_bounded_and_never_negative(pipeline):
     for ra, rb in zip(a, b):
         for x, y in zip(ra["rewards"], rb["rewards"]):
             assert 0 <= x <= 1
-            assert 0 <= y <= 1  # V2: arm B is gated and never negative, so it is not always <= arm A
+            assert 0 <= y <= 1  # V2: arm B is gated and never negative
+            # arm B discounts arm A's two terms by the flagged share, so it never exceeds arm A
+            assert y <= x + 1e-12
 
 
 def test_rows_contain_only_expected_keys_and_prompt_shape(pipeline):

@@ -8,7 +8,7 @@ SOURCE = (Path(__file__).resolve().parents[1] / "modal_app.py").read_text(encodi
 
 def test_repo_ignore_excludes_env():
     ignore = re.search(r"REPO_IGNORE = \[(.*?)\]", SOURCE, re.S).group(1)
-    assert '".env"' in ignore and '"**/.env"' in ignore and '".git"' in ignore
+    assert '".env"' in ignore and '"**/.env"' in ignore and '"**/.env.*"' in ignore and '".git"' in ignore
 
 
 def test_every_checkout_mount_uses_repo_ignore():

@@ -56,6 +56,10 @@ def test_formula_and_reward_spec():
     assert spec["verdict_weight"] == 0.3 and spec["findings_weight"] == 0.7
     assert spec["credit"] == [0.0, 0.5, 0.75, 1.0]
     assert spec["policies"] == list(sr.POLICIES)
+    # every arm-B weight is in the spec, so editing one without bumping FORMULA trips the stale-group check
+    assert (spec["b_base"], spec["b_findings"], spec["b_verdict_discount"], spec["b_findings_discount"]) == (
+        0.30, 0.70, 0.33, 0.7
+    )
 
 
 def test_consistent_matches_each_verdict():
@@ -121,12 +125,23 @@ def test_wc_share_counts_the_applicable_policies():
         sr.wc_share(conflict, {RULE_CONFLICT: False})
 
 
+def test_reward_b_is_arm_a_at_zero_flags_and_monotone_in_the_flagged_share():
+    conflict = gold("not_approvable", [CONFLICT])
+    answer = raw([CONFLICT], "not_approvable")
+    assert sr.reward_b(answer, conflict, PROMPT, flags()) == pytest.approx(sr.reward_a(answer, conflict, PROMPT))
+    values = [sr.reward_b(answer, conflict, PROMPT, flagging)
+              for flagging in (flags(), flags((RULE_CONFLICT,)), flags((RULE_CONFLICT, INTERNAL)))]
+    assert values[0] > values[1] > values[2] >= 0.201 - 1e-12
+
+
 def test_reward_b_applies_the_documented_formula_and_never_goes_negative():
     clean = gold("approvable", [])
     answer = raw([], "approvable")
-    assert sr.reward_b(answer, clean, PROMPT, flags()) == pytest.approx(0.4 + 0.6 * 1.0)
+    # w = 0 is exactly arm A, so the arms differ only where White Circle flags
+    assert sr.reward_b(answer, clean, PROMPT, flags()) == pytest.approx(sr.reward_a(answer, clean, PROMPT))
+    assert sr.reward_b(answer, clean, PROMPT, flags()) == pytest.approx(1.0)
     assert sr.reward_b(answer, clean, PROMPT, flags((UNRESOLVED,))) == pytest.approx(
-        0.30 + 0.10 * 0 + 0.60 * 1.0 * (1 - 0.7)
+        0.30 * (1 - 0.33) + 0.70 * 1.0 * (1 - 0.7)
     )
     # a failing gate returns 0.0 in arm B too, whatever the flags say
     assert sr.reward_b(raw([], "not_approvable"), clean, PROMPT, flags((UNRESOLVED,))) == 0.0
@@ -135,8 +150,9 @@ def test_reward_b_applies_the_documented_formula_and_never_goes_negative():
     conflict_gold = gold("not_approvable", [CONFLICT, MISSING])
     scored = sr.score_answer(raw([CONFLICT], "not_approvable"), conflict_gold, PROMPT)
     w = sr.wc_share(raw([CONFLICT], "not_approvable"), flags((RULE_CONFLICT,)))
-    expect = 0.30 + 0.10 * (1 - w) + 0.60 * scored["soft"] * (1 - 0.7 * w)
+    expect = 0.30 * (1 - 0.33 * w) + 0.70 * scored["soft"] * (1 - 0.7 * w)
     assert sr.reward_b(raw([CONFLICT], "not_approvable"), conflict_gold, PROMPT,
                        flags((RULE_CONFLICT,))) == pytest.approx(expect)
     for flagging in (flags(), flags((RULE_CONFLICT,)), flags((RULE_CONFLICT, INTERNAL))):
-        assert sr.reward_b(raw([CONFLICT], "not_approvable"), conflict_gold, PROMPT, flagging) >= 0.0
+        value = sr.reward_b(raw([CONFLICT], "not_approvable"), conflict_gold, PROMPT, flagging)
+        assert 0.201 - 1e-12 <= value <= 1.0

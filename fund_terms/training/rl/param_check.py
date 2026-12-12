@@ -49,21 +49,23 @@ def _index(directory) -> dict[str, Path]:
 def compare(base, trained, *, select=None) -> dict:
     """Report on the tensors of ``base`` (restricted to keys where ``select(key)`` is true) against ``trained``.
 
-    ``missing``: in base, absent from trained. ``shape_mismatch``: same key, other shape or dtype family.
-    ``nonfinite``: keys of trained with a NaN or inf. ``changed``/``unchanged``: counts over comparable keys."""
+    ``missing``: in base, absent from trained. ``shape_mismatch``: same key, another shape. ``nonfinite``: keys of
+    trained with a NaN or inf. ``changed``/``unchanged``: counts over comparable keys.
+
+    Each tensor is read under a short-lived handle and compared in its own dtype: no ``.float()`` copy of a
+    ``lm_head`` or ``embed_tokens`` plane, and no handle kept open across the two checkpoints, so the comparison runs
+    in the small CPU container ``modal_app.CPU_CHECK_MEMORY`` sizes. Only a dtype difference casts one tensor, to the
+    dtype of the other."""
     import torch
     from safetensors import safe_open
 
     base_index, trained_index = _index(base), _index(trained)
     keys = [key for key in sorted(base_index) if select is None or select(key)]
     report = {"checked": len(keys), "changed": 0, "unchanged": 0, "missing": [], "shape_mismatch": [], "nonfinite": []}
-    handles: dict[Path, object] = {}
 
     def tensor(index, key):
-        shard = index[key]
-        if shard not in handles:
-            handles[shard] = safe_open(str(shard), framework="pt")
-        return handles[shard].get_tensor(key)
+        with safe_open(str(index[key]), framework="pt") as handle:
+            return handle.get_tensor(key)
 
     for key in keys:
         if key not in trained_index:
@@ -75,7 +77,13 @@ def compare(base, trained, *, select=None) -> dict:
             continue
         if new.is_floating_point() and not bool(torch.isfinite(new).all()):
             report["nonfinite"].append(key)
-        if torch.equal(old.float(), new.float()):
+        if old.dtype == new.dtype:
+            same = torch.equal(old, new)
+        elif old.numel() * old.element_size() <= new.numel() * new.element_size():
+            same = torch.equal(old.to(new.dtype), new)
+        else:
+            same = torch.equal(new.to(old.dtype), old)
+        if same:
             report["unchanged"] += 1
         else:
             report["changed"] += 1

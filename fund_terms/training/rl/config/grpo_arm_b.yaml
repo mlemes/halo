@@ -1,9 +1,10 @@
 # Offline GRPO — Fund Terms Review, RL stage: two matched arms (grpo_arm_a.yaml, grpo_arm_b.yaml), EP=8, one 8-GPU node.
 # Arm A uses the V2 verdict-gated reward (0.3 + 0.7 x soft findings F1, and 0 unless the verdict is right and
-# consistent with the findings); arm B uses the V2 White Circle reward (0.30 + 0.10 x clear + 0.60 x soft, its
-# findings term discounted by 0.7 x the flagged share). Both arms read the same prompts and completions from one
-# rollout file split by build_groups.py merge, and share seed 1234, so only `dataset`, `output_dir` and `run_name`
-# differ between the two files.
+# consistent with the findings); arm B is 0 under the same gate, then 0.30 x (1 - 0.33 x w) + 0.70 x soft x
+# (1 - 0.7 x w), where w is the share of the answer's applicable White Circle policies that flag it. At w = 0 arm B
+# equals arm A, so the arms differ only where White Circle flags an answer; both remain in [0.201, 1.0]. Both arms
+# read the same prompts and completions from one rollout file split by build_groups.py merge, and share seed 1234, so
+# only `dataset`, `output_dir` and `run_name` differ between the two files.
 # Model: the V2 export of the SFT checkpoint, staged on the `ft-rl` Volume at /vol/checkpoints/v2-export.
 # LoRA: the adapter layout is the SFT run's (fund_terms/training/sft/configs/nemotron-3.5-lightning-ep8-lora-fund-terms.yaml),
 # and merge_expert_lora_on_save folds both halves into the base at every save, so the export stays servable and
@@ -18,6 +19,8 @@ moe_balancing: none                   # the release's bias still routes; none le
 
 # --- Parallelism (EP=8: one dispatch group, DP=8) ---
 expert_parallel_size: 8               # 128 routed experts -> 16/rank
+ep_buffer_backend: legacy             # DeepEP V1 buffer: rows reach 92k tokens/rank, past the ~64k at which the
+                                      # elastic (DeepEP V2) buffer can deadlock combine against FSDP2; SFT used legacy
 fp32_grad_reduce: true                # tighter gradient reduction; LoRA-cheap (adapter grads only)
 
 # --- Dataset ---
@@ -26,11 +29,13 @@ fp32_grad_reduce: true                # tighter gradient reduction; LoRA-cheap (
 dataset:
 - /vol/rl/arm_b.jsonl
 test_size: null                       # no held-out split: every selected group trains, and eval_strategy is "no".
+# Rows: 96 groups per country x 2 countries = 192 groups x 4 rows = 768 rows; 8 ranks x 1 row x 8 accumulation = 64
+# rows/step -> exactly 12 steps, so save_steps 6 saves at steps 6 and 12 and save_total_limit 2 keeps both.
 
 # --- Offline GRPO Hyperparameters ---
 loss_type: grpo                       # each completion's token mean, then the weighted row mean (a row weighs w):
                                       # a long answer cannot dominate the step.
-advantage_method: z_norm              # per-group z-score with population std; preflight_gate.py checks the same
+advantage_method: z_norm              # per-group z-score with sample std (ddof=1, as Halo's advantages.py); preflight_gate.py checks the same
 initial_min_log_prob: -1.0            # constant floor: the schedule runs -1.0 -> min_log_prob below
 min_log_prob: -1.0                    # floor at log p = -1.0 (~37%); the earlier run scheduled -0.5 -> -3.0
 drop_degenerate_groups: true          # an all-equal group has no advantage but dilutes the loss normalizer
@@ -46,10 +51,11 @@ gradient_accumulation_steps: 8
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: true                 # EP requires reentrant GC (the trainer force-promotes false)
-learning_rate: 5.0e-6                 # LoRA GRPO start, lower than the unmeasured 2.0e-05 pilot
+learning_rate: 1.0e-5                 # 12 active steps: 5.0e-6 summed to 3.25e-5 over 12 steps, too little
+                                      # movement for the merged bf16 LoRA delta to separate from V2
 weight_decay: 0.01
 lr_scheduler_type: cosine
-warmup_steps: 1                       # the pilot copy (modal_app.py train --pilot) sets 0: 8 groups are one step
+warmup_steps: 0                       # LoRA B = 0 starts at a zero delta, so step 1 must not burn at lr = 0
 seed: 1234                            # identical in both arms
 
 # --- Sequence Lengths ---
@@ -68,7 +74,7 @@ max_completion_length: 6144           # the rollout cap; the merge counts every 
 # otherwise.
 output_dir: /vol/rl/runs/grpo-arm-b
 run_name: grpo-arm-b
-save_steps: 6                         # each save ~59 GiB (merged expert LoRA); 16 groups/step = 64 rows/step
+save_steps: 6                         # 12 steps: saves at 6 and 12, both kept; each ~59 GiB (merged expert LoRA)
 eval_strategy: "no"                    # no in-run eval: test_size is null and every group trains
 save_total_limit: 2                   # keep the last two saves (~118 GiB) and bound the Volume
 save_only_model: true
@@ -79,7 +85,7 @@ logging_first_step: true
 report_to: none
 
 # --- Generation Callback ---
-num_eval_examples: 10
+generate_eval_examples: false         # no eval callback fires (eval_strategy "no"); Halo would map 100 placeholder rows
 
 # --- Data ---
 dataloader_num_workers: 2

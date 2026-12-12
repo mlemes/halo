@@ -23,12 +23,14 @@ from collect_rollouts import STRATA, read_jsonl, stratum
 from soft_reward import (
     POLICIES as WC_POLICIES,
     applicable_policies,
-    reward_a,
-    reward_b,
+    reward_b_from,
     reward_spec,
+    score_answer,
 )
 from task_score import case_gold, case_prompt
 from transcripts import transcript_hash
+
+GROUP_SIZE = 4
 
 DROP_REASONS = (
     "short_rollout",
@@ -66,12 +68,29 @@ def _text(completion) -> str:
     return ""
 
 
-def _reward(final: str, gold: dict, prompt: str) -> tuple[float, bool]:
-    """Arm A's reward of one completion, and whether scoring it failed; a failure scores it 0 and is reported."""
+def _price(final: str, gold: dict, prompt: str, flags: dict) -> tuple[float, float, bool]:
+    """Both arms' rewards of one completion from one :func:`soft_reward.score_answer`, and whether pricing it failed.
+
+    A scoring failure scores both arms 0 and is reported; it must never abort a merge. Deriving arm B from the same
+    score keeps the gate evaluated once for the pair.
+    """
     try:
-        return reward_a(final, gold, prompt), False
+        scored = score_answer(final, gold, prompt)
     except Exception:  # noqa: BLE001 - scoring must never abort a merge; the caller counts the failure
-        return 0.0, True
+        return 0.0, 0.0, True
+    try:
+        return scored["reward_a"], reward_b_from(scored, final, flags), False
+    except Exception:  # noqa: BLE001 - arm A is still usable; arm B's failure is counted
+        return scored["reward_a"], 0.0, True
+
+
+def eligible_reason(rollout: dict, cases_by_id: dict, case_counts: Counter, group_size: int = GROUP_SIZE) -> str | None:
+    """The first reason a rollout cannot be a group, by the same rules :func:`merge` applies: the group size, a unique
+    train-split case, and exactly the case's single user prompt. ``None`` when it may be priced."""
+    finals = rollout.get("completions") or []
+    if len(finals) != group_size:
+        return "short_rollout"
+    return _case_reason(rollout, cases_by_id, case_counts)[0]
 
 
 def _valid_flags(flags, applicable: list[tuple], group_size: int) -> bool:
@@ -233,7 +252,7 @@ def merge(
     cases,
     wc_rows,
     *,
-    group_size: int = 4,
+    group_size: int = GROUP_SIZE,
     measurer=None,
     max_prompt_tokens: int | None = None,
     max_completion_tokens: int | None = None,
@@ -294,7 +313,7 @@ def merge(
         elif hash_counts[transcript] > 1:
             reason = "ambiguous_wc"
         else:
-            reason, case = _case_reason(rollout, cases_by_id, case_counts)
+            reason, case = _case_reason(rollout, cases_by_id, case_counts)  # the rules eligible_reason shares
         if reason is None:
             wc_row = wc_by_hash.get(transcript)
             if transcript in ambiguous_wc_hashes:
@@ -316,13 +335,10 @@ def merge(
             dropped[reason] += 1
             continue
         gold, prompt = case_gold(case), case_prompt(case)
-        scored = [_reward(final, gold, prompt) for final in finals]
-        rewards_a = [score for score, _ in scored]
         flags = wc_row["flags"]
-        rewards_b = [
-            reward_b(final, gold, prompt, entry)
-            for final, entry in zip(finals, flags, strict=True)
-        ]
+        priced = [_price(final, gold, prompt, entry) for final, entry in zip(finals, flags, strict=True)]
+        rewards_a = [reward_a for reward_a, _reward_b, _failed in priced]
+        rewards_b = [reward_b for _reward_a, reward_b, _failed in priced]
         if drop_equal and len(set(rewards_a)) == 1 and len(set(rewards_b)) == 1:
             dropped["equal_both"] += 1
             continue
@@ -330,7 +346,7 @@ def merge(
             for policy in policies:
                 applicable_counts[policy] += 1
                 flagged[policy] += bool(entry[policy])
-        scoring_errors += sum(failed for _, failed in scored)
+        scoring_errors += sum(failed for _reward_a, _reward_b, failed in priced)
         completions = [[{"role": "assistant", "content": final}] for final in finals]
         arm_a.append({"prompt": rollout["prompt"], "completions": completions, "rewards": rewards_a})
         arm_b.append({"prompt": rollout["prompt"], "completions": completions, "rewards": rewards_b})

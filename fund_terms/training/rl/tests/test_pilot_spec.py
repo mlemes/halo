@@ -18,6 +18,8 @@ def test_pilot_spec_keeps_every_group_in_training(arm):
     assert pilot["eval_strategy"] == "no"
     assert "eval_steps" not in pilot and "num_eval_examples" not in pilot
     assert spec["test_size"] is None  # the checked-in config already trains on every group
+    # the shakedown merges the longest prompts, which often score all-zero; Halo would drop them as degenerate
+    assert pilot["drop_degenerate_groups"] is False and spec["drop_degenerate_groups"] is True
     assert {k: v for k, v in pilot.items() if k not in spec or spec[k] == v} == {
         k: v for k, v in spec.items() if k in pilot and pilot[k] == v
     }

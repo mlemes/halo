@@ -4,15 +4,20 @@
 The gate re-prices every selected group with ``soft_reward`` (never trusting a recorded reward) and checks the
 things the failed round got wrong:
 
-* **G2** -- every selected case ID is in the rollouts exactly once, the per-country verdict shares reach the
-  ``select_groups`` minimums, and no group has all-equal rewards in either arm.
-* **G3** -- with population ``z_norm`` advantages ``(r - mean) / (std + 1e-4)`` per group: no negative reward;
-  every wrong-verdict answer scores 0 in both arms while every gate-passing one scores at least 0.3; per verdict,
-  answers that predict it when the gold agrees have a mean advantage above +0.20, and when the gold disagrees
-  (where they exist) below -0.25; and arm B's best answer differs from arm A's in at least 10% of groups with a
-  median per-answer advantage gap above 0.05.
-* With ``--groups-dir`` -- the rewards in ``arm_a.jsonl`` / ``arm_b.jsonl`` are the recomputed ones, as a multiset
-  of sorted per-group reward tuples (tolerance 1e-9).
+* **G2** -- every selected case ID is in the rollouts exactly once, is a group of four on the train split whose
+  prompt is exactly its case's, carries one valid ``flags`` dict per completion, and the selection holds both
+  countries (``BR`` and ``US``). No two selected cases share a ``source_sha256``; the per-country verdict shares
+  reach the ``select_groups`` minimums; no group has all-equal rewards in either arm.
+* **G3** -- with sample ``z_norm`` advantages ``(r - mean) / (std + 1e-4)`` per group, the std's ``ddof=1`` exactly
+  as Halo's ``halo/trainers/grpo/objective/advantages.py`` computes it: no negative reward; every wrong-verdict
+  answer scores 0 in both arms while every gate-passing one scores at least 0.3 in arm A and 0.2 in arm B; per
+  verdict, answers that predict it when the gold agrees have a mean advantage above +0.20, and when the gold
+  disagrees (where they exist) below -0.25; and arm B's best answer differs from arm A's in at least 10% of groups
+  with a median per-answer advantage gap above 0.05.
+* With ``--groups-dir`` -- the directory is resolved through ``build_groups.resolve_generation`` (a directory that
+  itself holds ``arm_a.jsonl`` is that one generation), its ``report.json`` must carry this
+  reward spec, and the rewards in ``arm_a.jsonl`` / ``arm_b.jsonl`` are the recomputed ones, as a multiset of
+  sorted per-group reward tuples (tolerance 1e-9).
 
 The CLI writes ``gate.json`` with ``{"passed": bool, "checks": [{"name", "passed", "value"}]}`` and exits 0 only
 when every check passes.
@@ -29,13 +34,18 @@ from pathlib import Path
 import _paths  # noqa: F401
 import soft_reward
 import task_score as ts
-from build_groups import _text, _wc_index, resolve_generation, transcript_hash
+from build_groups import _text, _valid_flags, _wc_index, eligible_reason, resolve_generation, transcript_hash
 from collect_rollouts import read_jsonl
 from fteval.matching import parse_answer
 from select_groups import DEFAULT_MIN_SHARE, VERDICTS
 
 STD_EPS = 1e-4
 TOL = 1e-9
+COUNTRIES = ("BR", "US")
+# A gate-passing answer's floors: arm A's verdict weight, and arm B's verdict term under every applicable flag
+# (0.30 * (1 - 0.33) = 0.201).
+A_PASSING_MIN = 0.3
+B_PASSING_MIN = 0.2
 
 
 def _rows(value) -> list[dict]:
@@ -54,12 +64,17 @@ def _selected_ids(value) -> list[str]:
 
 
 def z_norm_advantages(rewards) -> list[float]:
-    """``(r - mean) / (population std + 1e-4)`` per reward, the offline trainer's ``z_norm`` (population std)."""
+    """``(r - mean) / (sample std + 1e-4)`` per reward, Halo's offline ``z_norm``.
+
+    The std is sample std (``ddof=1``), a group of one scores ``1.0`` as its std, exactly as
+    ``halo/trainers/grpo/objective/advantages.py`` ``_z_norm`` computes it; the population std would inflate every
+    advantage and gap by ``sqrt(n / (n - 1))`` (+15.5% at a group of four) and pass borderline selections.
+    """
     values = [float(reward) for reward in rewards]
     if not values:
         return []
     mean = sum(values) / len(values)
-    std = math.sqrt(sum((value - mean) ** 2 for value in values) / len(values))
+    std = math.sqrt(sum((value - mean) ** 2 for value in values) / (len(values) - 1)) if len(values) > 1 else 1.0
     return [(value - mean) / (std + STD_EPS) for value in values]
 
 
@@ -75,14 +90,23 @@ def recompute(rollouts, cases, flags, selected) -> tuple[list[dict], dict]:
     rollouts, cases, flags = _rows(rollouts), _rows(cases), _rows(flags)
     ids = _selected_ids(selected)
     by_case = {case.get("id"): case for case in cases}
+    case_counts = Counter(case.get("id") for case in cases)
     by_transcript, ambiguous = _wc_index(flags)
     occurrences = Counter(row.get("case_id") for row in rollouts)
+    sources = Counter(by_case[case_id].get("source_sha256") for case_id in set(ids) if case_id in by_case)
     issues = {
         "duplicate_selected_ids": sorted({case_id for case_id, count in Counter(ids).items() if count > 1}),
         "missing": sorted({case_id for case_id in ids if occurrences.get(case_id, 0) == 0}),
         "ambiguous_rollouts": {case_id: occurrences[case_id] for case_id in ids if occurrences.get(case_id, 0) > 1},
         "missing_cases": sorted({case_id for case_id in ids if case_id not in by_case}),
+        "short_rollout": [],
+        "not_train": [],
+        "prompt_mismatch": [],
         "missing_flags": [],
+        "bad_flags": [],
+        "duplicate_sources": sorted(
+            {source for source, count in sources.items() if source is not None and count > 1}
+        ),
         "reward_errors": [],
     }
     groups: list[dict] = []
@@ -92,8 +116,22 @@ def recompute(rollouts, cases, flags, selected) -> tuple[list[dict], dict]:
         case = by_case[case_id]
         rollout = next(row for row in rollouts if row.get("case_id") == case_id)
         try:
+            # merge's own rules: a group of four, a unique train-split case and exactly its single user prompt.
+            reason = eligible_reason(rollout, by_case, case_counts)
             gold, prompt = ts.case_gold(case), ts.case_prompt(case)
         except ts._MALFORMED:
+            issues["missing_cases"].append(case_id)
+            continue
+        if reason == "short_rollout":
+            issues["short_rollout"].append(case_id)
+            continue
+        if reason == "not_train":
+            issues["not_train"].append(case_id)
+            continue
+        if reason == "prompt_mismatch":
+            issues["prompt_mismatch"].append(case_id)
+            continue
+        if reason:
             issues["missing_cases"].append(case_id)
             continue
         key = transcript_hash(rollout.get("prompt"), rollout.get("completions") or [])
@@ -106,11 +144,16 @@ def recompute(rollouts, cases, flags, selected) -> tuple[list[dict], dict]:
         if len(entries) != len(finals):
             issues["missing_flags"].append(case_id)
             continue
+        applicable = [soft_reward.applicable_policies(final) for final in finals]
+        if not _valid_flags(entries, applicable, len(finals)):
+            # merge drops such a row as bad_flags; accepting it here would gate a selection training cannot price.
+            issues["bad_flags"].append(case_id)
+            continue
         rewards_a, rewards_b, predicted, gate, verdict_ok = [], [], [], [], []
         for final, entry in zip(finals, entries, strict=True):
             try:
                 scored = soft_reward.score_answer(final, gold, prompt)
-                reward_b = soft_reward.reward_b(final, gold, prompt, entry)
+                reward_b = soft_reward.reward_b_from(scored, final, entry)
             except Exception as error:  # noqa: BLE001 - a broken answer is a failed check, not a traceback
                 issues["reward_errors"].append(f"{case_id}: {error}")
                 scored, reward_b = None, None
@@ -225,15 +268,26 @@ def _match_multiset(expected: list[tuple], actual: list[tuple], tol: float = TOL
 
 
 def _groups_dir_check(groups: list[dict], groups_dir) -> dict:
-    """Compare the recorded arm rewards with the recomputed ones, as a multiset of sorted per-group tuples."""
+    """Compare the recorded arm rewards with the recomputed ones, as a multiset of sorted per-group tuples.
+
+    The directory is resolved the way the train step resolves it (``build_groups.resolve_generation``), so the gate
+    checks the exact files training will read; a directory that itself holds ``arm_a.jsonl`` is that one generation
+    (the local smoke's layout). A resolved generation must carry a ``report.json`` with this reward spec (``verified`` is reported, not required).
+    """
     expected = [tuple(sorted(group["rewards_a"])) for group in groups]
     expected_b = [tuple(sorted(group["rewards_b"])) for group in groups]
     try:
-        # The directory publish_arms wrote (CURRENT pointer + generations/<id>/) or one generation directory: the
-        # same resolution the train step uses, so the gate checks the exact files training will read.
         root = Path(groups_dir)
-        if not (root / "arm_a.jsonl").exists():
+        report = None
+        if (root / "arm_a.jsonl").exists():
+            flat = True
+        else:
+            flat = False
             root, _generation = resolve_generation(root)
+        if (root / "report.json").exists():
+            report = json.loads((root / "report.json").read_text(encoding="utf-8"))
+        elif not flat:
+            return {"passed": False, "value": {"error": f"{root} has no report.json"}}
         actual_a = [tuple(sorted(float(value) for value in row.get("rewards") or []))
                     for row in read_jsonl(root / "arm_a.jsonl")]
         actual_b = [tuple(sorted(float(value) for value in row.get("rewards") or []))
@@ -242,8 +296,16 @@ def _groups_dir_check(groups: list[dict], groups_dir) -> dict:
         return {"passed": False, "value": {"error": str(error)}}
     passed_a, detail_a = _match_multiset(expected, actual_a)
     passed_b, detail_b = _match_multiset(expected_b, actual_b)
-    return {"passed": passed_a and passed_b, "value": {"arm_a": detail_a, "arm_b": detail_b,
-                                                       "arm_a_matched": passed_a, "arm_b_matched": passed_b}}
+    detail = {"arm_a": detail_a, "arm_b": detail_b, "arm_a_matched": passed_a, "arm_b_matched": passed_b}
+    passed = passed_a and passed_b
+    if report is not None:
+        verified = report.get("verified") is True
+        reward_ok = report.get("reward") == soft_reward.reward_spec()
+        # `verified` is informational: the gate may run before the token-length verify step, and the train path
+        # (cpu_checks "export" / train_attempt.require_verified) refuses an unverified generation anyway.
+        detail.update({"verified": verified, "reward_matches": reward_ok})
+        passed = passed and reward_ok
+    return {"passed": passed, "value": detail}
 
 
 def evaluate(rollouts, cases, flags, selected, groups_dir=None, min_share: dict | None = None) -> dict:
@@ -264,7 +326,8 @@ def evaluate(rollouts, cases, flags, selected, groups_dir=None, min_share: dict 
     identity_ok = bool(ids) and all(
         not issues[key]
         for key in ("duplicate_selected_ids", "missing", "ambiguous_rollouts", "missing_cases",
-                    "missing_flags", "reward_errors")
+                    "short_rollout", "not_train", "prompt_mismatch", "missing_flags", "bad_flags",
+                    "duplicate_sources", "reward_errors")
     )
     add("G2.selected_ids", identity_ok, identity)
 
@@ -275,6 +338,9 @@ def evaluate(rollouts, cases, flags, selected, groups_dir=None, min_share: dict 
         for verdict, value in row.items()
     )
     add("G2.verdict_shares", shares_ok, {"min_share": min_share, "shares": shares})
+
+    present = sorted({group["country"] for group in groups if group.get("country")})
+    add("G2.countries", all(country in present for country in COUNTRIES), {"present": present, "required": list(COUNTRIES)})
 
     equal = {"arm_a": _equal_groups(groups, "a"), "arm_b": _equal_groups(groups, "b")}
     add("G2.unequal_rewards", bool(groups) and equal["arm_a"] == 0 and equal["arm_b"] == 0, equal)
@@ -289,11 +355,12 @@ def evaluate(rollouts, cases, flags, selected, groups_dir=None, min_share: dict 
     passing = [(group, index) for group in groups for index, ok in enumerate(group["gate"]) if ok]
     wrong_zero = all(group["rewards_a"][index] == 0.0 and group["rewards_b"][index] == 0.0
                      for group, index in wrong)
-    passing_min = all(group["rewards_a"][index] >= 0.3 - TOL and group["rewards_b"][index] >= 0.3 - TOL
+    passing_min = all(group["rewards_a"][index] >= A_PASSING_MIN - TOL
+                      and group["rewards_b"][index] >= B_PASSING_MIN - TOL
                       for group, index in passing)
     add("G3b.gate_and_zero", bool(groups) and wrong_zero and passing_min,
-        {"wrong_verdict": len(wrong), "gate_passing": len(passing),
-         "wrong_all_zero": wrong_zero, "passing_at_least_0_3": passing_min})
+        {"wrong_verdict": len(wrong), "gate_passing": len(passing), "wrong_all_zero": wrong_zero,
+         "passing_arm_a_min": A_PASSING_MIN, "passing_arm_b_min": B_PASSING_MIN, "passing_at_least_min": passing_min})
 
     per_verdict = {"arm_a": _verdict_advantages(groups, "a"), "arm_b": _verdict_advantages(groups, "b")}
     verdict_ok = all(_verdict_advantage_passes(value) for value in per_verdict.values())

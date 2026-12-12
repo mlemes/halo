@@ -77,19 +77,58 @@ def _splits(total: int, limits: list[int]):
             yield (amount, *rest)
 
 
+def optimizer_steps(groups: int, group_size: int, *, dp: int, batch_size: int = 1,
+                    gradient_accumulation_steps: int = 1) -> int:
+    """The optimizer steps ``groups`` groups of ``group_size`` rows make: one step per
+    ``dp * batch_size * gradient_accumulation_steps`` rows, rounded up (HF Trainer's step count)."""
+    per_step = dp * batch_size * gradient_accumulation_steps
+    if per_step <= 0:
+        return 0
+    return math.ceil(groups * group_size / per_step)
+
+
+def save_plan(steps: int, save_steps: int, save_total_limit: int | None) -> dict:
+    """Which steps HF Trainer saves at, which survive its rotation (the last ``save_total_limit``) and which it deletes.
+
+    A checkpoint saved at step ``save_steps``, ``2 * save_steps``, ..., and one at the final step when the run ends
+    between two multiples (HF Trainer saves at the end of training), then the last ``save_total_limit`` survive."""
+    if steps <= 0 or save_steps <= 0:
+        return {"saves": [], "kept": [], "rotated_out": []}
+    saves = list(range(save_steps, steps + 1, save_steps))
+    if steps not in saves:
+        saves.append(steps)
+    keep = len(saves) if save_total_limit is None else max(0, save_total_limit)
+    rotated_out = saves[: max(0, len(saves) - keep)]
+    return {"saves": saves, "kept": saves[len(rotated_out):], "rotated_out": rotated_out}
+
+
 def training_outlook(
-    groups: int, unequal: int, *, group_size: int, test_size: float | None, dp: int, batch_size: int = 1
+    groups: int,
+    unequal: int,
+    *,
+    group_size: int,
+    test_size: float | None,
+    dp: int,
+    batch_size: int = 1,
+    drop_degenerate_groups: bool = False,
 ) -> dict:
     """Worst-case counts of what the run trains on, for ``groups`` kept groups of which ``unequal`` have unequal
     rewards. The held-out groups are taken from the unequal ones first; the trimmed rows then remove as many of the
-    rest as Halo's sampler geometry allows (``max_groups_removable``)."""
+    rest as Halo's sampler geometry allows (``max_groups_removable``).
+
+    With ``drop_degenerate_groups`` Halo removes every all-equal group before its sampler
+    (``halo/trainers/grpo/offline/group_rows.py``), so only the ``unequal`` groups reach the ranks and the rows are
+    sized from them, not from ``groups``."""
     held_out = math.ceil(test_size * groups) if test_size else 0
-    train_groups = groups - held_out
+    unequal_after_holdout = max(0, unequal - held_out)  # the held-out groups are taken from the unequal ones first
+    train_groups = unequal_after_holdout if drop_degenerate_groups else groups - held_out
     rows = train_groups * group_size
     per_rank_batches = (rows // dp) // batch_size  # the smallest rank's full batches
     used = per_rank_batches * dp * batch_size
     lost = rows - used
     removable = max_groups_removable(train_groups, group_size, dp=dp, batch_size=batch_size) if used else 0
+    surviving = train_groups if drop_degenerate_groups else unequal_after_holdout
+    min_unequal = max(0, surviving - removable)
     return {
         "train_groups": train_groups,
         "held_out_groups": held_out,
@@ -97,15 +136,22 @@ def training_outlook(
         "rows_used": used,
         "rows_lost": lost,
         "max_groups_removable": removable,
-        "min_unequal_groups_trained": max(0, unequal - held_out - removable),
+        "min_unequal_groups_trained": min_unequal,
+        "drop_degenerate_groups": drop_degenerate_groups,
     }
 
 
-def check_arm_can_learn(report: dict, arm: str, *, test_size: float | None, dp: int, batch_size: int = 1) -> dict:
-    """The worst-case outlook of ``arm`` ('a' or 'b'); ``SystemExit`` when it could train on no unequal group."""
+def check_arm_can_learn(report: dict, arm: str, *, test_size: float | None, dp: int, batch_size: int = 1,
+                        drop_degenerate_groups: bool | None = None) -> dict:
+    """The worst-case outlook of ``arm`` ('a' or 'b'); ``SystemExit`` when it could train on no unequal group.
+
+    ``drop_degenerate_groups`` defaults to the report's own value, the setting the merge recorded for this data."""
     kept, group_size = report.get("kept", 0), report.get("group_size", 0)
     unequal = report.get("unequal_reward_groups", {}).get(f"arm_{arm}", 0)
-    outlook = training_outlook(kept, unequal, group_size=group_size, test_size=test_size, dp=dp, batch_size=batch_size)
+    if drop_degenerate_groups is None:
+        drop_degenerate_groups = bool(report.get("drop_degenerate_groups", False))
+    outlook = training_outlook(kept, unequal, group_size=group_size, test_size=test_size, dp=dp, batch_size=batch_size,
+                               drop_degenerate_groups=drop_degenerate_groups)
     if outlook["rows_used"] == 0:
         raise SystemExit(
             f"arm {arm}: {outlook['rows']} training rows over {dp} ranks (batch {batch_size}) leave a rank with no "

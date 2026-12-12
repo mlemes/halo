@@ -6,11 +6,13 @@ The previous selector ranked whole countries and ``--top`` took the first N of e
 verdict, were never trained on. This one spends a quota per country instead (default 55% ``not_approvable``, 30%
 ``insufficient_information``, 15% ``approvable``) and samples each (country, verdict) bucket by arm A's reward spread.
 
-A group is eligible when :func:`rank_groups` accepts it (unique train-split case, exactly the case's prompt, a
-known gold verdict, and a spread at or above the verdict's floor), when the spread of arm A's reward over its
-completions is greater than 0, and, with ``flag_ids``, when its case ID has White Circle flag rows. Within a bucket
-the picks are weighted by the spread, without replacement, seeded by ``seed``; at most one case per
-``case["source_sha256"]`` is selected across the whole run (two versions of one source case are one case).
+A group is eligible when :func:`rank_groups` accepts it (the same group-size, unique train-split case and
+exact-prompt rules ``build_groups.merge`` applies, a known gold verdict, and a spread at or above the verdict's
+floor), when the spread of arm A's reward over its completions is greater than 0, and, with ``flag_ids``, when its
+case ID has a complete White Circle flag row for its transcript. Within a bucket the picks are weighted by the
+spread, without replacement, from an RNG seeded by ``seed``, country and verdict; at most one case per
+``case["source_sha256"]`` is selected across the whole run (two versions of one source case are one case), and a
+picked case removes its other versions from the bucket at once.
 
 A bucket with fewer eligible groups than its target, or a country whose chosen verdict shares fall below
 ``min_share``, raises :class:`SelectionError` and the CLI writes nothing.
@@ -29,9 +31,16 @@ from pathlib import Path
 
 import _paths  # noqa: F401
 import task_score as ts
-from build_groups import _text, _wc_index  # one definition of a completion's text and the flag-row index
+from build_groups import (  # one definition of each merge rule, so selection cannot drift from the merge
+    GROUP_SIZE,
+    _text,
+    _valid_flags,
+    _wc_index,
+    eligible_reason,
+)
 from collect_rollouts import read_jsonl
-from soft_reward import reward_a
+from soft_reward import applicable_policies, reward_a
+from transcripts import transcript_hash
 
 SPREAD_FLOOR = {"approvable": 0.1, "insufficient_information": 0.1, "not_approvable": 0.2}
 BLOCKS = (("approvable", "insufficient_information"), ("not_approvable",))
@@ -50,18 +59,6 @@ def _rows(value) -> list[dict]:
     if isinstance(value, (str, Path)):
         return read_jsonl(value)
     return list(value)
-
-
-def _prompt_matches(prompt, case: dict) -> bool:
-    """The rollout carries the case's single user message and nothing else (the collector sends no history)."""
-    if not isinstance(prompt, list) or len(prompt) != 1:
-        return False
-    message = prompt[0]
-    return (
-        isinstance(message, dict)
-        and message.get("role") == "user"
-        and message.get("content") == ts.case_prompt(case)
-    )
 
 
 def _interleave(buckets: dict[str, list[dict]]) -> list[dict]:
@@ -113,9 +110,10 @@ def rank_groups(rollouts, cases) -> dict[str, list[dict]]:
     """``{country: [ranked group]}`` over the eligible groups, best first within each country.
 
     A group is one rollout row, priced with arm A's reward (:func:`soft_reward.reward_a`) on each completion.
-    Its ``spread`` is the range of those rewards. A group is skipped when its case is missing, duplicated, not
-    on the train split, of another country, not prompted exactly, or whose gold verdict none of the floors
-    names; it is not eligible when its spread is under the verdict's floor.
+    Its ``spread`` is the range of those rewards. A group is skipped when it fails ``build_groups.eligible_reason``
+    (not four completions, a missing or duplicated case, not on the train split, not prompted exactly), has no
+    country, or has a gold verdict none of the floors names; it is not eligible when its spread is under the
+    verdict's floor.
     """
     rollouts, cases = _rows(rollouts), _rows(cases)
     by_id: dict = {}
@@ -130,13 +128,15 @@ def rank_groups(rollouts, cases) -> dict[str, list[dict]]:
             continue
         case = by_id[case_id]
         country = case.get("country")
-        if not isinstance(country, str) or not country or case.get("split") != "train":
-            continue
-        if not _prompt_matches(rollout.get("prompt"), case):
+        if not isinstance(country, str) or not country:
             continue
         try:
+            # merge's own rules: group size, a unique train-split case and exactly its single user prompt
+            reason = eligible_reason(rollout, by_id, counts, GROUP_SIZE)
             gold, prompt = ts.case_gold(case), ts.case_prompt(case)
         except ts._MALFORMED:
+            continue
+        if reason:
             continue
         overall = gold.get("overall") if isinstance(gold, dict) else None
         floor = SPREAD_FLOOR.get(overall)
@@ -209,15 +209,19 @@ def select_stratified(rollouts, cases, flag_ids, per_country: int, quota: dict |
                       seed: int = 0, min_share: dict | None = None) -> tuple[list[dict], dict]:
     """Select ``per_country`` groups per country by verdict quota and arm A spread.
 
-    ``flag_ids`` restricts the pool to those case IDs (``None`` = no restriction). Returns the selected rows,
-    sorted by country, then verdict, then case ID, and a report with ``seed``, ``per_country``, ``quota``,
-    ``min_share`` and ``counts[country][verdict]``.
+    ``flag_ids`` restricts the pool to those case IDs (``None`` = no restriction); a path to White Circle flag rows
+    is read and validated with ``flag_ids_from_rows`` (a missing file is a ``FileNotFoundError``). Returns the
+    selected rows, sorted by country, then verdict, then case ID, and a report with ``seed``, ``per_country``,
+    ``quota``, ``min_share``, ``counts[country][verdict]`` and the per-version ``versions`` counts.
     """
     if per_country < 0:
         raise SelectionError(f"--per-country must be >= 0, got {per_country}")
     quota, min_share = _quota_and_shares(quota, min_share)
-    if isinstance(flag_ids, (str, Path)) and Path(flag_ids).is_file():
-        flag_ids = {line.strip() for line in Path(flag_ids).read_text(encoding="utf-8").splitlines() if line.strip()}
+    if isinstance(flag_ids, (str, Path)):
+        path = Path(flag_ids)
+        if not path.is_file():
+            raise FileNotFoundError(f"flag rows {path} does not exist")
+        flag_ids = flag_ids_from_rows(path, rollouts)
     flag_ids = None if flag_ids is None else set(flag_ids)
     cases = _rows(cases)
     by_id = {case.get("id"): case for case in cases}
@@ -244,6 +248,7 @@ def select_stratified(rollouts, cases, flag_ids, per_country: int, quota: dict |
     used_sources: set = set()
     selected: list[dict] = []
     counts: dict[str, dict[str, int]] = {}
+    versions: dict[str, int] = defaultdict(int)
     for country in sorted(eligible):
         counts[country] = dict.fromkeys(VERDICTS, 0)
         for verdict in VERDICTS:
@@ -257,7 +262,8 @@ def select_stratified(rollouts, cases, flag_ids, per_country: int, quota: dict |
                     f"{country}/{verdict}: {len(bucket)} eligible group(s) for a target of {need}; collect more "
                     f"rollouts or lower --per-country"
                 )
-            rng = random.Random(seed)
+            # One RNG per bucket: the same seed gives the same picks in every country and verdict independently.
+            rng = random.Random(f"{seed}:{country}:{verdict}")
             candidates = [row for row in bucket if row["_source"] not in used_sources]
             picks: list[dict] = []
             while len(picks) < need:
@@ -270,6 +276,9 @@ def select_stratified(rollouts, cases, flag_ids, per_country: int, quota: dict |
                 row = candidates.pop(index)
                 picks.append(row)
                 used_sources.add(row["_source"])
+                candidates = [candidate for candidate in candidates if candidate["_source"] != row["_source"]]
+            for row in picks:
+                versions[str(row["version"])] += 1
             selected.extend(picks)
             counts[country][verdict] = len(picks)
         total = sum(counts[country].values())
@@ -288,6 +297,7 @@ def select_stratified(rollouts, cases, flag_ids, per_country: int, quota: dict |
         "quota": quota,
         "min_share": min_share,
         "counts": counts,
+        "versions": dict(sorted(versions.items())),
     }
     return selected, report
 
@@ -311,14 +321,34 @@ def _parse_pairs(text: str | None, name: str, defaults: dict) -> dict:
     return values
 
 
-def flag_ids_from_rows(wc_rows) -> set:
-    """The case IDs whose White Circle flag rows are present and unambiguous (``build_groups._wc_index``)."""
+def flag_ids_from_rows(wc_rows, rollouts=None) -> set:
+    """The case IDs whose White Circle flag rows are complete and belong to their rollout.
+
+    The index is ``build_groups._wc_index``; a row must carry one valid ``flags`` dict per completion of its
+    ``GROUP_SIZE``-completion group (``build_groups._valid_flags``). With ``rollouts`` the row's transcript hash must
+    be the one its case's rollout has, because ``merge`` matches that way: a row that agrees only on ``case_id``
+    would be dropped there and break the quota.
+    """
     matched, ambiguous = _wc_index(_rows(wc_rows))
-    return {
-        row.get("case_id")
-        for key, row in matched.items()
-        if key not in ambiguous and row.get("case_id") is not None
-    }
+    transcripts: dict = defaultdict(set)
+    if rollouts is not None:
+        for rollout in _rows(rollouts):
+            transcripts[rollout.get("case_id")].add(
+                transcript_hash(rollout.get("prompt"), rollout.get("completions") or [])
+            )
+    ids = set()
+    for key, row in matched.items():
+        case_id = row.get("case_id")
+        if key in ambiguous or case_id is None:
+            continue
+        completions = row.get("completions") or []
+        applicable = [applicable_policies(_text(completion)) for completion in completions]
+        if not _valid_flags(row.get("flags"), applicable, GROUP_SIZE):
+            continue
+        if rollouts is not None and transcripts.get(case_id) != {key}:
+            continue
+        ids.add(case_id)
+    return ids
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -341,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     quota = _parse_pairs(args.quota, "quota", DEFAULT_QUOTA)
     min_share = _parse_pairs(args.min_share, "min-share", DEFAULT_MIN_SHARE)
     try:
-        flag_ids = flag_ids_from_rows(args.flags) if args.flags else None
+        flag_ids = flag_ids_from_rows(args.flags, args.rollouts) if args.flags else None
         selected, report = select_stratified(
             args.rollouts, args.cases, flag_ids, args.per_country, quota=quota, seed=args.seed,
             min_share=min_share,
@@ -359,6 +389,7 @@ def main(argv: list[str] | None = None) -> int:
         "per_country": args.per_country,
         "quota": quota,
         "counts": report["counts"],
+        "versions": report["versions"],
         "selected_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
     }
     (out / "selection.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")

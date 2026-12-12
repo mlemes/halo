@@ -98,8 +98,8 @@ def test_merge_prices_both_arms():
     assert [set(row) for row in arm_b] == [{"prompt", "completions", "rewards"}] * 2
     assert arm_a[0]["completions"] == [[{"role": "assistant", "content": raw([], "approvable")}]] * 4
     assert arm_a[0]["rewards"] == [1.0] * 4
-    # the approvable answer applies the unresolved-fact policy; flagging it gives w=1 -> 0.30 + 0.60 * 0.3
-    assert arm_b[0]["rewards"] == [1.0, 0.48, 1.0, 1.0]
+    # the approvable answer applies the unresolved-fact policy; flagging it gives w=1 -> 0.30 * 0.67 + 0.70 * 0.3
+    assert [round(value, 6) for value in arm_b[0]["rewards"]] == [1.0, 0.411, 1.0, 1.0]
     assert arm_a[1]["rewards"] == [0.0] * 4  # the wrong verdict is worth nothing
     assert arm_b[1]["rewards"] == [0.0] * 4  # arm B is gated the same way, so it is never negative
     assert all(0 <= y <= 1 for row in arm_b for y in row["rewards"])
@@ -110,7 +110,7 @@ def test_merge_prices_both_arms():
     assert report["equal_reward_groups"] == {"arm_a": 2, "arm_b": 1}
     assert report["unequal_reward_groups"] == {"arm_a": 0, "arm_b": 1}
     assert report["mean_reward"]["arm_a"] == 0.5
-    assert math.isclose(report["mean_reward"]["arm_b"], (1.0 + 0.48 + 1.0 + 1.0) / 8)
+    assert math.isclose(report["mean_reward"]["arm_b"], (1.0 + 0.411 + 1.0 + 1.0) / 8)
     assert set(report["flag_rates"]) == set(POLICIES)
 
 

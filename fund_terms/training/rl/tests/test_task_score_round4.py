@@ -113,7 +113,7 @@ def test_merge_counts_scoring_errors_and_does_not_abort(monkeypatch):
     def boom(*args, **kwargs):
         raise OverflowError("int too large")
 
-    monkeypatch.setattr(bg, "reward_a", boom)  # the merge prices arm A with soft_reward.reward_a
+    monkeypatch.setattr(bg, "score_answer", boom)  # the merge prices both arms from one soft_reward.score_answer
     arm_a, _, report = bg.merge([rollout], [case], [priced(rollout)])
     assert report["kept"] == 1 and report["scoring_errors"] == 4 and arm_a[0]["rewards"] == [0.0] * 4
 

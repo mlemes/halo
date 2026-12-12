@@ -181,3 +181,83 @@ def test_cli_writes_nothing_when_the_bucket_is_short(tmp_path):
     assert sg.main(["--rollouts", str(rp), "--cases", str(cp), "--out-dir", str(out),
                     "--per-country", "20"]) != 0
     assert not out.exists()
+
+
+# ---------------------------------------------------------------- review round 5 (findings 4 and 8)
+
+
+def duplicated_sources(count=20, per_source=2):
+    """One country, one verdict, ``count`` cases where every ``per_source`` versions share a source."""
+    cases, rollouts = [], []
+    for index in range(count):
+        case = make_case(f"BR-not_approvable-{index:02d}", "not_approvable",
+                         source=f"source-{index // per_source}")
+        cases.append(case)
+        rollouts.append(make_rollout(case))
+    return cases, rollouts
+
+
+def test_a_source_is_picked_once_across_many_seeds():
+    """The bug the review found: a pick did not remove its sibling versions, so some seeds trained on two versions of
+    one filing. With one source per pair the 10 picks must be 10 distinct sources on every seed."""
+    cases, rollouts = duplicated_sources()
+    quota = {"not_approvable": 1.0, "insufficient_information": 0.0, "approvable": 0.0}
+    min_share = {"not_approvable": 0.5, "insufficient_information": 0.0, "approvable": 0.0}
+    for seed in range(25):
+        selected, report = sg.select_stratified(rollouts, cases, None, 10, quota=quota, seed=seed,
+                                                min_share=min_share)
+        sources = [case["source_sha256"] for case in cases if case["id"] in {row["case_id"] for row in selected}]
+        assert len(selected) == 10 and len(sources) == len(set(sources)) == 10, seed
+        assert report["versions"] == {"v1": 10}
+
+
+def test_a_missing_flags_path_raises_instead_of_reading_the_characters_of_the_string():
+    cases, rollouts = world()
+    with pytest.raises(FileNotFoundError, match="flags.jsonl"):
+        sg.select_stratified(rollouts, cases, "/nonexistent/flags.jsonl", 20)
+    with pytest.raises(FileNotFoundError):
+        sg.select_stratified(rollouts, cases, "not-a-path", 20)
+
+
+def flags_row(case, flag_entries):
+    rollout = make_rollout(case)
+    return {"case_id": case["id"], "prompt": rollout["prompt"], "completions": rollout["completions"],
+            "flags": flag_entries}
+
+
+def test_flag_ids_require_a_complete_flag_row_for_the_rollouts_transcript():
+    from soft_reward import POLICIES
+
+    clean = {policy: False for policy in POLICIES}
+    case = make_case("BR-approvable-00", "approvable")
+    rollout = make_rollout(case)
+    assert sg.flag_ids_from_rows([flags_row(case, [clean] * 4)], [rollout]) == {case["id"]}
+
+    # an applicable policy is missing -> merge would drop the group as bad_flags
+    incomplete = [{policy: False for policy in POLICIES[1:]}] * 4  # the unresolved-fact policy is missing
+    assert sg.flag_ids_from_rows([flags_row(case, incomplete)], [rollout]) == set()
+    # a row agreeing on case_id but not on the transcript is not the rollout merge matches
+    other = flags_row(case, [clean] * 4)
+    other["completions"] = [{"role": "assistant", "content": "something else"}] * 4
+    assert sg.flag_ids_from_rows([other], [rollout]) == set()
+
+
+def test_rank_groups_applies_the_merges_group_size_split_and_prompt_rules():
+    cases, rollouts = world()
+    cases[0]["split"] = "validation"
+    rollouts[1]["prompt"] = [{"role": "user", "content": PROMPT + " edited"}]
+    rollouts[2]["completions"] = rollouts[2]["completions"][:3]
+    ranked = sg.rank_groups(rollouts, cases)
+    ids = {row["case_id"] for rows in ranked.values() for row in rows}
+    assert cases[0]["id"] not in ids and rollouts[1]["case_id"] not in ids and rollouts[2]["case_id"] not in ids
+    assert len(ids) == 42  # the 45 groups of world(), minus the three refused ones
+
+
+def test_the_cli_reports_the_versions_of_the_selection(tmp_path):
+    cases, rollouts = world()
+    rp = write_jsonl(tmp_path / "rollouts.jsonl", rollouts)
+    cp = write_jsonl(tmp_path / "cases.jsonl", cases)
+    out = tmp_path / "sel"
+    assert sg.main(["--rollouts", str(rp), "--cases", str(cp), "--out-dir", str(out),
+                    "--per-country", "20", "--seed", "5"]) == 0
+    assert json.loads((out / "selection.json").read_text())["versions"] == {"v1": 20}

@@ -175,10 +175,12 @@ def test_train_writes_generation_json_after_the_guard_into_a_fresh_attempt_dir()
     modal_app = pytest.importorskip("modal_app")
     body = inspect.getsource(modal_app.train._raw_f_)
     assert "require_verified(report)" in body
-    assert body.index("check_arm_can_learn") < body.index("new_attempt_dir") < body.index("write_generation")
-    assert body.index("write_generation") < body.index("torchrun")
-    # the checkpoint is bound by the CPU-only check after training, never inside the GPU container
+    assert body.index("new_attempt_dir") < body.index("write_generation") < body.index("torchrun")
+    # the arm guard and the caps are checked by the CPU-only export check, before the GPU container starts
     checks = inspect.getsource(modal_app.cpu_checks._raw_f_)
+    assert "check_arm_can_learn" in checks and "check_arm_can_learn" not in body
+    assert "latest_checkpoint" in checks and "check_export" in checks
+    # the checkpoint is bound by the CPU-only check after training, never inside the GPU container
     assert checks.index("latest_checkpoint") < checks.index("bind_checkpoint") < checks.index("require_change")
     assert "bind_checkpoint" not in body
     assert '"generation.json"' not in body.replace("train_attempt", "")  # written only through the helper

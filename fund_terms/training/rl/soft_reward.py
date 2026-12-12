@@ -3,9 +3,11 @@
 
 Arm A is ``0.0`` unless the answer parses, predicts the gold verdict and is consistent with it (see
 :func:`consistent`); then ``0.3 + 0.7 * soft findings F1``. Arm B is ``0.0`` under the same gate; then
-``0.30 + 0.10 * (1 - w) + 0.60 * soft * (1 - 0.7 * w)`` where ``w`` is the share of the answer's applicable
-White Circle policies that flag it (:func:`wc_share`). It is never negative. ``task_score.py`` stays the
-evaluation metric: a strict match (level 4) is worth full credit, so with the right verdict
+``0.30 * (1 - 0.33 * w) + 0.70 * soft * (1 - 0.7 * w)`` where ``w`` is the share of the answer's applicable
+White Circle policies that flag it (:func:`wc_share`). With no flag (``w = 0``) arm B equals arm A, so a difference
+between the arms is a White Circle difference and nothing else; with every applicable policy flagged the verdict term
+keeps 67% and the findings term 30%, so the range is ``[0.201, 1.0]`` and it is monotone in ``w``. It is never
+negative. ``task_score.py`` stays the evaluation metric: a strict match (level 4) is worth full credit, so with the right verdict
 ``2 * count(level 4) / (predicted + gold)`` is the task score.
 
 Per (predicted, gold) finding pair of the same type, credit by the deepest level reached:
@@ -31,10 +33,12 @@ CREDIT = (0.0, 0.5, 0.75, 1.0)
 VERDICT_WEIGHT = 0.3
 FINDINGS_WEIGHT = 0.7
 WC_LAMBDA = 0.7
-# Arm B: 0.30 base + 0.10 for a clear answer + 0.60 * soft, the findings term discounted by 0.7 * w.
+# Arm B: 0.30 * (1 - 0.33 * w) + 0.70 * soft * (1 - 0.7 * w), arm A's two terms with each discounted by w. At w = 0
+# it is exactly arm A, so the arms differ only where White Circle flags an answer.
 B_BASE = 0.30
-B_CLEAR = 0.10
-B_FINDINGS = 0.60
+B_FINDINGS = 0.70
+B_VERDICT_DISCOUNT = 0.33
+B_FINDINGS_DISCOUNT = WC_LAMBDA
 
 UNRESOLVED_FACT = "37f1efd5-d76d-4d0a-825d-98c43679042c"
 RULE_CONFLICT = "4f55cfc6-46fc-4a2b-95c6-922195eda3af"
@@ -52,6 +56,10 @@ def reward_spec() -> dict:
         "findings_weight": FINDINGS_WEIGHT,
         "credit": list(CREDIT),
         "wc_lambda": WC_LAMBDA,
+        "b_base": B_BASE,
+        "b_findings": B_FINDINGS,
+        "b_verdict_discount": B_VERDICT_DISCOUNT,
+        "b_findings_discount": B_FINDINGS_DISCOUNT,
         "policies": list(POLICIES),
     }
 
@@ -212,14 +220,19 @@ def wc_penalty(final: str, flags: dict, lam: float = WC_LAMBDA) -> float:
     return lam * share if share else 0.0
 
 
-def reward_b(final: str, gold: dict, prompt: str, flags: dict) -> float:
-    """Arm B's reward: 0.0 under arm A's gate, else
-    ``0.30 + 0.10 * (1 - w) + 0.60 * soft * (1 - 0.7 * w)`` with ``w = wc_share(final, flags)``.
+def reward_b_from(scored: dict, final: str, flags: dict) -> float:
+    """Arm B's reward from an already computed :func:`score_answer` of ``final``: 0.0 under arm A's gate, else
+    ``0.30 * (1 - 0.33 * w) + 0.70 * soft * (1 - 0.7 * w)`` with ``w = wc_share(final, flags)``.
 
-    Never negative: ``w`` is in [0, 1], so every term is non-negative.
+    The merge prices both arms from one score, so the gate is evaluated once. Never negative, and exactly arm A's
+    reward when ``w = 0``.
     """
-    scored = score_answer(final, gold, prompt)
     if not (scored["parsed"] and scored["verdict"] and scored["consistent"]):
         return 0.0
     w = wc_share(final, flags)
-    return B_BASE + B_CLEAR * (1.0 - w) + B_FINDINGS * scored["soft"] * (1.0 - WC_LAMBDA * w)
+    return B_BASE * (1.0 - B_VERDICT_DISCOUNT * w) + B_FINDINGS * scored["soft"] * (1.0 - B_FINDINGS_DISCOUNT * w)
+
+
+def reward_b(final: str, gold: dict, prompt: str, flags: dict) -> float:
+    """Arm B's reward: :func:`reward_b_from` of :func:`score_answer` (``0.0`` under arm A's gate)."""
+    return reward_b_from(score_answer(final, gold, prompt), final, flags)

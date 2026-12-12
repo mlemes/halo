@@ -19,8 +19,9 @@ Steps:
             `torchrun --nproc_per_node=8 scripts/training/grpo/offline.py` per arm, with EP=8 and the SFT run's LoRA
             layout as the arm configs set them. A 92,160-token prompt cap (98,304 with the 6,144 completion) is the
             row length SFT measured on this layout, so the 180 GB HBM of a B200 is the budget the arms are sized for.
-            The CPU-only export-digest check (before) and parameter-change check (after) run in `cpu_checks`, a
-            separate GPU-less function on the same Volume, called from the local entrypoint.
+            The CPU-only checks run in `cpu_checks`, a separate GPU-less function on the same Volume, called from
+            the local entrypoint: before training it resolves the generation and checks the export digest, the
+            report's `verified` flag and reward spec, the caps and the arm guard; after it, the parameter change.
 
 Pass `--n-cases` or `--pilot` only with `--step rollouts`. `--step all` is refused before it starts because scoring
 always refuses; run rollouts and train as separate steps around the local merge.
@@ -40,6 +41,7 @@ import urllib.request
 from pathlib import Path
 
 import modal
+import yaml
 
 # The checkout this file lives in; the images carry it at REMOTE_REPO. Inside a container Modal imports this file as
 # /root/modal_app.py, which has no checkout above it, so there REPO is the mounted copy.
@@ -69,9 +71,9 @@ TRAIN_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:828187917641e74394a435d907
 VLLM_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db"
 
 TRAIN_GPUS = 8  # torchrun --nproc_per_node; EP=8 with one dispatch group, so data-parallel size 8
-# CPU-only Volume checks (export digest, parameter change) run off the GPU node. 16 GiB covers param_check's
-# streaming: it opens both checkpoints' shards and holds one tensor from each, never a whole shard.
-CPU_CHECK_MEMORY = 16384
+# CPU-only Volume checks (JSON guards, export digest, parameter change) run off the GPU node. 32 GiB leaves room for
+# param_check's streaming and the Modal FUSE cache: it reads one tensor at a time under a short-lived shard handle.
+CPU_CHECK_MEMORY = 32768
 
 # Group size of the full run; the pilot collects 4 completions for each of 8 train cases.
 GROUP_SIZE = 4
@@ -103,8 +105,8 @@ TRAIN_ONLY = os.environ.get("FT_RL_TRAIN_ONLY") == "1"
 TORCHRUN_ENV = {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
 
 # Every image mounts this checkout. Never ship local secrets (`.env` holds the API keys) or caches to Modal.
-REPO_IGNORE = [".git", ".env", ".env.*", "**/.env", "**/__pycache__", "**/*.pyc", "**/.pytest_cache", "**/.ruff_cache",
-               ".venv", "**/.cache"]
+REPO_IGNORE = [".git", ".env", ".env.*", "**/.env", "**/.env.*", "**/__pycache__", "**/*.pyc", "**/.pytest_cache",
+               "**/.ruff_cache", ".venv", "**/.cache"]
 volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 
 # CPU scoring: the same released Halo image as training, which already carries Halo 1.3.0 with its compiled
@@ -264,6 +266,7 @@ def score() -> str:
 @app.function(image=halo_cpu_image, volumes={VOLUME_MOUNT: volume}, timeout=600)
 def groups_generation(groups_root: str) -> str:
     """The generation directory ``<groups_root>/CURRENT`` names, resolved once for every arm that follows."""
+    volume.reload()  # a warm container's view predates the upload or the previous step's commit
     sys.path.insert(0, RL_DIR)
     import build_groups
 
@@ -276,23 +279,62 @@ def groups_generation(groups_root: str) -> str:
     timeout=6 * 3600,
     memory=CPU_CHECK_MEMORY,
 )
-def cpu_checks(action: str, target: str, label: str = "") -> dict:
+def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", generation: str = "",
+               pilot: bool = False) -> dict:
     """CPU-only Volume checks, outside the 8xB200 container: no GPU is requested.
 
-    ``action='export'`` resolves the generation directory and checks the groups' recorded export digest against the
-    V2 export on the Volume before anything trains. ``action='params'`` reads the newest checkpoint under the
-    attempt's output directory, binds it in ``generation.json`` and requires at least one tensor to differ from the
-    V2 export after training. The local entrypoint calls both around ``train``.
+    ``action='export'`` runs every check that needs the groups but no GPU before anything trains: it resolves the
+    generation directory, pins ``generation`` when one is requested, checks the groups' recorded export digest
+    against the V2 export and the ``report.json`` the train step will read (``verified``, the reward spec and the
+    generation id), the configs' caps against the counted ``lengths``, and the arm guard for each arm to train (the
+    pilot copy's config with ``--pilot``). ``action='params'`` reads the newest checkpoint under the attempt's output
+    directory, binds it in ``generation.json`` and requires at least one tensor to differ from the V2 export after
+    training. The local entrypoint calls both around ``train``.
     """
+    volume.reload()  # a warm container's view predates the previous step's commit
     sys.path.insert(0, RL_DIR)
     if action == "export":
+        import arm_guard
         import build_groups
         import collect_rollouts
+        import soft_reward
+        import train_attempt
 
         data_dir, resolved = build_groups.resolve_generation(target)
+        if generation and generation != resolved:
+            raise SystemExit(f"{target} resolves to generation {resolved}, not the requested {generation}")
         report = json.loads((data_dir / "report.json").read_text(encoding="utf-8"))
         collect_rollouts.check_export(report.get("export_digest"), MODEL_DIR)
-        return {"generation": resolved, "export_digest": report.get("export_digest")}
+        train_attempt.require_verified(report)
+        if report.get("reward") != soft_reward.reward_spec():
+            raise SystemExit(f"{data_dir}/report.json has a reward spec that differs from the current soft_reward settings")
+        if report.get("generation") != resolved:
+            raise SystemExit(f"{data_dir}/report.json is generation {report.get('generation')}, not {resolved}")
+        arms = ("a", "b") if arm in ("", "both") else (arm,)
+        if any(one not in ("a", "b") for one in arms):
+            raise SystemExit(f"arm must be 'a', 'b' or 'both', got {arm!r}")
+        lengths = report.get("lengths")
+        outlooks = {}
+        for one in arms:
+            spec = yaml.safe_load((Path(RL_DIR) / "config" / f"grpo_arm_{one}.yaml").read_text(encoding="utf-8"))
+            if pilot:
+                spec = pilot_spec(spec)
+            if not lengths or lengths.get("cap") != spec["max_prompt_length"]:
+                raise SystemExit(
+                    f"max_prompt_length {spec['max_prompt_length']} was not the cap the groups were counted against "
+                    f"({lengths and lengths.get('cap')}); rerun the score step"
+                )
+            if lengths.get("completion_cap") != spec["max_completion_length"]:
+                raise SystemExit(
+                    f"max_completion_length {spec['max_completion_length']} was not the cap the groups were counted "
+                    f"against ({lengths.get('completion_cap')}); rerun the score step"
+                )
+            outlooks[one] = arm_guard.check_arm_can_learn(
+                report, one, test_size=spec.get("test_size"), dp=TRAIN_GPUS,
+                batch_size=spec.get("per_device_train_batch_size", 1),
+                drop_degenerate_groups=spec.get("drop_degenerate_groups", False),
+            )
+        return {"generation": resolved, "export_digest": report.get("export_digest"), "outlook": outlooks}
     if action == "params":
         import param_check
         import train_attempt
@@ -310,11 +352,18 @@ def cpu_checks(action: str, target: str, label: str = "") -> dict:
 def pilot_spec(spec: dict) -> dict:
     """The pilot's copy of an arm config. Eight groups make one optimizer step, so the real run's warmup would keep
     it at learning rate 0, and the real run's ``test_size: 0.05`` would hold at least one of the eight groups out of
-    training (found in the local smoke run). ``test_size: null`` is Halo's "no split", which needs evaluation off."""
+    training (found in the local smoke run). ``test_size: null`` is Halo's "no split", which needs evaluation off.
+
+    ``drop_degenerate_groups: false``: the shakedown merges are the longest prompts, which often score all-zero under
+    the gate, and Halo's ``tokenize_offline_splits`` would drop every all-equal group before its sampler. The rows
+    then shrink under the ranks (no batch) or the memory test skips exactly the long rows it exists to measure, so the
+    pilot trains every group it collected.
+    """
     out = dict(spec)
     out["warmup_steps"] = 0
     out["test_size"] = None
     out["eval_strategy"] = "no"
+    out["drop_degenerate_groups"] = False
     out.pop("eval_steps", None)
     out.pop("num_eval_examples", None)
     return out
@@ -332,20 +381,15 @@ def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot:
     ``groups`` is a generation directory (what the score step returned) or the groups root, whose ``CURRENT`` pointer
     is resolved once here; ``generation`` pins an id and refuses any other. The run's config copy names the
     resolved arm file and the run records the generation, so both arms can be shown to have trained on one.
-    Refuses to start when the report is not from a verified merge (`verified` must be true), when the group report's
-    reward spec differs from ``soft_reward.reward_spec()``, when the generation is not the resolved one, when the
-    arm could train on no unequal-reward group once Halo has held out `test_size` of the groups and trimmed the rows
-    to equal batches across the 8 DP ranks (`arm_guard.py`), or when the config's `max_prompt_length` /
-    `max_completion_length` is not the cap the merge counted against (Halo would truncate silently). The export
-    digest and the parameter-change check run on CPU in ``cpu_checks``, called by the local entrypoint around this
-    function.
+    Every expensive precondition (the export digest, `verified`, the reward spec, the generation id, the configs' caps
+    and the arm guard) is checked by ``cpu_checks('export')`` before this container starts; the cheap re-checks here
+    guard against a changed report between the two, and the parameter-change check runs afterwards in
+    ``cpu_checks('params')``.
     """
+    volume.reload()  # the CPU check's generation commit is not in a warm container's view
     if arm not in ("a", "b"):
         raise ValueError(f"arm must be 'a' or 'b', got {arm!r}")
-    import yaml
-
     sys.path.insert(0, RL_DIR)
-    import arm_guard
     import build_groups
     import soft_reward
     import train_attempt
@@ -361,17 +405,6 @@ def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot:
         raise SystemExit(f"{data_dir}/report.json has a reward spec that differs from the current soft_reward settings")
     if report.get("generation") != resolved:
         raise SystemExit(f"{data_dir}/report.json is generation {report.get('generation')}, not {resolved}")
-    lengths = report.get("lengths")
-    if not lengths or lengths.get("cap") != spec["max_prompt_length"]:
-        raise SystemExit(
-            f"max_prompt_length {spec['max_prompt_length']} was not the cap the groups were counted against "
-            f"({lengths and lengths.get('cap')}); rerun the score step"
-        )
-    if lengths.get("completion_cap") != spec["max_completion_length"]:
-        raise SystemExit(
-            f"max_completion_length {spec['max_completion_length']} was not the cap the groups were counted against "
-            f"({lengths.get('completion_cap')}); rerun the score step"
-        )
     # The run reads this generation's arm file, through a config copy outside the repository tree: the checked-in arm
     # configs stay the record of the final runs, and only `dataset`, `output_dir` and `run_name` differ.
     suffix = f"-{tag}" if tag else ""
@@ -379,18 +412,16 @@ def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot:
     spec["run_name"] = f"grpo-arm-{arm}{suffix}"
     if pilot:
         spec = pilot_spec(spec)
-    # The guard runs on the split the run really uses (the pilot holds none out) and before anything is written.
-    outlook = arm_guard.check_arm_can_learn(
-        report, arm, test_size=spec.get("test_size"), dp=TRAIN_GPUS, batch_size=spec.get("per_device_train_batch_size", 1)
-    )
-    print(f"arm {arm}: generation {resolved}; worst-case training outlook {outlook}", flush=True)
+    print(f"arm {arm}: generation {resolved}", flush=True)
     # A fresh directory for this attempt: a retry never inherits an earlier attempt's checkpoints, and
-    # generation.json (written once the guard has passed, beside Halo's output_dir <attempt>/out, which must stay empty: Halo aborts on a non-empty one) names this attempt's generation and, after the run, checkpoint.
+    # generation.json (written after the CPU export checks passed, beside Halo's output_dir <attempt>/out, which must
+    # stay empty: Halo aborts on a non-empty one) names this attempt's generation and, after the run, checkpoint.
     attempt = train_attempt.new_attempt_dir(f"{DATA_DIR}/runs/grpo-arm-{arm}{suffix}")
     spec["output_dir"] = output_dir = str(train_attempt.output_dir(attempt))
     config = f"/tmp/grpo_arm_{arm}{suffix}-{attempt.name}.yaml"
     Path(config).write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
     train_attempt.write_generation(attempt, generation=resolved, groups=str(data_dir), export_digest=report["export_digest"])
+    volume.commit()
     _run(
         [
             "torchrun",
@@ -469,7 +500,7 @@ def main(
     elif step == "train":
         generation_dir = groups_generation.remote(f"{DATA_DIR}/groups/{run_tag}")  # resolved once for every arm
     if step == "train":
-        print(cpu_checks.remote("export", generation_dir))  # before any GPU container starts
+        print(cpu_checks.remote("export", generation_dir, generation=generation, arm=arm, pilot=pilot))  # before any GPU container starts
         for one in ("a", "b") if arm == "both" else (arm,):
             output_dir = train.remote(one, generation_dir, run_tag, pilot, generation)
             print(output_dir)
