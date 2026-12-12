@@ -1,7 +1,9 @@
 # Offline GRPO — Fund Terms Review, RL stage: two matched arms (grpo_arm_a.yaml, grpo_arm_b.yaml), EP=8, one 8-GPU node.
-# Arm A rewards a completion with the task score alone; arm B with task score x White Circle pass fraction. Both arms
-# read the same prompts and completions from one rollout file split by build_groups.py merge, and share seed 1234, so
-# only `dataset`, `output_dir` and `run_name` differ between the two files.
+# Arm A uses the V2 verdict-gated reward (0.3 + 0.7 x soft findings F1, and 0 unless the verdict is right and
+# consistent with the findings); arm B uses the V2 White Circle reward (0.30 + 0.10 x clear + 0.60 x soft, its
+# findings term discounted by 0.7 x the flagged share). Both arms read the same prompts and completions from one
+# rollout file split by build_groups.py merge, and share seed 1234, so only `dataset`, `output_dir` and `run_name`
+# differ between the two files.
 # Model: the V2 export of the SFT checkpoint, staged on the `ft-rl` Volume at /vol/checkpoints/v2-export.
 # LoRA: the adapter layout is the SFT run's (fund_terms/training/sft/configs/nemotron-3.5-lightning-ep8-lora-fund-terms.yaml),
 # and merge_expert_lora_on_save folds both halves into the base at every save, so the export stays servable and
@@ -23,13 +25,18 @@ fp32_grad_reduce: true                # tighter gradient reduction; LoRA-cheap (
 # and the eval send, completions hold the final answers. No row carries a tool schema.
 dataset:
 - /vol/rl/arm_a.jsonl
-test_size: 0.05
+test_size: null                       # no held-out split: every selected group trains, and eval_strategy is "no".
 
 # --- Offline GRPO Hyperparameters ---
-loss_type: dapo                       # token mean over every row of the optimizer step, each weighted 1/group_size
-initial_min_log_prob: -0.5            # schedules to -3.0
+loss_type: grpo                       # each completion's token mean, then the weighted row mean (a row weighs w):
+                                      # a long answer cannot dominate the step.
+advantage_method: z_norm              # per-group z-score with population std; preflight_gate.py checks the same
+initial_min_log_prob: -1.0            # constant floor: the schedule runs -1.0 -> min_log_prob below
+min_log_prob: -1.0                    # floor at log p = -1.0 (~37%); the earlier run scheduled -0.5 -> -3.0
+drop_degenerate_groups: true          # an all-equal group has no advantage but dilutes the loss normalizer
 use_chunked_grpo_logprobs: true       # no [tokens x 131k] logits plane
-kl_beta: 0.0                          # explicit: no KL term, so no frozen reference model is loaded
+kl_beta: 0.04                         # a small KL anchor to the base with the adapters disabled (PEFT's
+                                      # adapters-off reference); no separate reference model is loaded.
 
 # --- Training ---
 per_device_train_batch_size: 1
@@ -39,10 +46,10 @@ gradient_accumulation_steps: 8
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: true                 # EP requires reentrant GC (the trainer force-promotes false)
-learning_rate: 2.0e-05                # LoRA GRPO start, unmeasured
+learning_rate: 5.0e-6                 # LoRA GRPO start, lower than the unmeasured 2.0e-05 pilot
 weight_decay: 0.01
 lr_scheduler_type: cosine
-warmup_steps: 3                       # the pilot copy (modal_app.py train --pilot) sets 0: 8 groups are one step
+warmup_steps: 1                       # the pilot copy (modal_app.py train --pilot) sets 0: 8 groups are one step
 seed: 1234                            # identical in both arms
 
 # --- Sequence Lengths ---
@@ -61,10 +68,9 @@ max_completion_length: 6144           # the rollout cap; the merge counts every 
 # otherwise.
 output_dir: /vol/rl/runs/grpo-arm-a
 run_name: grpo-arm-a
-save_steps: 1000                      # each save ~59 GiB (merged expert LoRA)
-eval_strategy: steps
-eval_steps: 31                         # one mid-run eval in a ~62-step epoch (1,000 groups x 4 rows / 64 rows per step)
-save_total_limit: 1
+save_steps: 6                         # each save ~59 GiB (merged expert LoRA); 16 groups/step = 64 rows/step
+eval_strategy: "no"                    # no in-run eval: test_size is null and every group trains
+save_total_limit: 2                   # keep the last two saves (~118 GiB) and bound the Volume
 save_only_model: true
 
 # --- Logging ---

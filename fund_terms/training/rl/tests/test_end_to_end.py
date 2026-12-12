@@ -49,12 +49,12 @@ def test_arms_identical_prompts_and_completions(pipeline):
         assert len(ra["completions"]) == len(ra["rewards"]) == G
 
 
-def test_rewards_bounded_and_b_le_a(pipeline):
+def test_rewards_bounded_and_never_negative(pipeline):
     a, b = read_jsonl(pipeline["d"] / "arm_a.jsonl"), read_jsonl(pipeline["d"] / "arm_b.jsonl")
     for ra, rb in zip(a, b):
         for x, y in zip(ra["rewards"], rb["rewards"]):
             assert 0 <= x <= 1
-            assert -sr.WC_LAMBDA <= y <= x + 1e-12  # arm B subtracts the penalty, so it can be negative
+            assert 0 <= y <= 1  # V2: arm B is gated and never negative, so it is not always <= arm A
 
 
 def test_rows_contain_only_expected_keys_and_prompt_shape(pipeline):
@@ -81,8 +81,7 @@ def test_report_counts(pipeline):
     assert sum(rep["dropped"].values()) == 2
     assert sum(rep["by_stratum"].values()) == 7
     assert set(rep["equal_reward_groups"]) == {"arm_a", "arm_b"}
-    assert rep["mean_reward"]["arm_b"] <= rep["mean_reward"]["arm_a"] + 1e-12
-    assert -sr.WC_LAMBDA <= rep["mean_reward"]["arm_b"] <= rep["mean_reward"]["arm_a"]
+    assert 0 <= rep["mean_reward"]["arm_b"] <= 1
     assert 0 <= rep["mean_reward"]["arm_a"] <= 1
     assert set(rep["flag_rates"]) == set(sr.POLICIES)
 

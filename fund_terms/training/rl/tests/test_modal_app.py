@@ -92,13 +92,15 @@ def test_entrypoint_refuses_an_unknown_arm():
         entrypoint(step="train", arm="c", pilot=True)
 
 
-def test_train_resolves_the_generation_once_and_checks_the_export_digest():
+def test_train_resolves_the_generation_once_and_the_cpu_function_checks_the_export():
     import inspect
 
     params = inspect.signature(modal_app.train._raw_f_).parameters
     assert "generation" in params and "groups" in params
     body = inspect.getsource(modal_app.train._raw_f_)
-    assert "resolve_generation(groups)" in body and "check_export(report.get" in body and "generation.json" in body
+    assert "resolve_generation(groups)" in body and "generation.json" in body
+    checks = inspect.getsource(modal_app.cpu_checks._raw_f_)
+    assert "check_export(report.get" in checks and "require_change" in checks
 
 
 def test_the_module_documents_the_local_merge_and_the_upload():
@@ -153,10 +155,13 @@ def test_all_refuses_before_starting_rollouts(monkeypatch):
 def test_train_does_not_require_rollout_case_count(monkeypatch):
     calls = []
     monkeypatch.setattr(modal_app.groups_generation, "remote", lambda *a, **k: calls.append(("generation", a)) or "g")
-    monkeypatch.setattr(modal_app.train, "remote", lambda *a, **k: calls.append(("train", a)) or "ok")
+    monkeypatch.setattr(modal_app.cpu_checks, "remote", lambda *a, **k: calls.append(("cpu", a)) or {"ok": True})
+    monkeypatch.setattr(modal_app.train, "remote", lambda *a, **k: calls.append(("train", a)) or "/attempt/out")
     entrypoint(step="train", tag="review", generation="g")
     assert calls[0] == ("generation", (f"{modal_app.DATA_DIR}/groups/review",))
-    assert calls[1][0] == "train"
+    assert calls[1][0] == "cpu" and calls[1][1][0] == "export"
+    assert calls[2][0] == "train"
+    assert calls[3][0] == "cpu" and calls[3][1][0] == "params"
 
 
 def test_train_rejects_a_generation_with_a_stale_reward_spec():

@@ -11,7 +11,7 @@ Steps:
   rollouts  H100 (one GPU, the GPU the V1/V2 eval served on). Starts vLLM on the V2 export in the Volume, then runs
             `collect_rollouts.py` against http://127.0.0.1:8000/v1 and writes one JSONL of completion groups: four
             single-turn answers per case, no tool call and no tool schema.
-  score     Refused (`score()` says why): the V3/V4 arm B needs one White Circle flag per policy for every
+  score     Refused (`score()` says why): the V2 arm B needs one White Circle flag per policy for every
             completion, and Halo's scalar scorer writes one weighted reward per completion, so the merge would drop
             every group as `bad_flags`. Build the arms locally instead: White Circle per-policy flag rows, then
             `build_groups.py merge --case-ids`, then `modal volume put ft-rl <groups root> rl/groups/<tag>`.
@@ -19,6 +19,8 @@ Steps:
             `torchrun --nproc_per_node=8 scripts/training/grpo/offline.py` per arm, with EP=8 and the SFT run's LoRA
             layout as the arm configs set them. A 92,160-token prompt cap (98,304 with the 6,144 completion) is the
             row length SFT measured on this layout, so the 180 GB HBM of a B200 is the budget the arms are sized for.
+            The CPU-only export-digest check (before) and parameter-change check (after) run in `cpu_checks`, a
+            separate GPU-less function on the same Volume, called from the local entrypoint.
 
 Pass `--n-cases` or `--pilot` only with `--step rollouts`. `--step all` is refused before it starts because scoring
 always refuses; run rollouts and train as separate steps around the local merge.
@@ -67,6 +69,9 @@ TRAIN_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:828187917641e74394a435d907
 VLLM_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db"
 
 TRAIN_GPUS = 8  # torchrun --nproc_per_node; EP=8 with one dispatch group, so data-parallel size 8
+# CPU-only Volume checks (export digest, parameter change) run off the GPU node. 16 GiB covers param_check's
+# streaming: it opens both checkpoints' shards and holds one tensor from each, never a whole shard.
+CPU_CHECK_MEMORY = 16384
 
 # Group size of the full run; the pilot collects 4 completions for each of 8 train cases.
 GROUP_SIZE = 4
@@ -77,7 +82,7 @@ TEMPERATURE = 1.0
 
 # `score()` refuses with this: a scalar scorer cannot price arm B, whose reward is per policy.
 SCORE_REFUSAL = (
-    "the score step cannot price the arms on Modal: the V3/V4 arm B needs one White Circle flag per policy for every "
+    "the score step cannot price the arms on Modal: the V2 arm B needs one White Circle flag per policy for every "
     "completion, and Halo's scalar scorer (the output wc_cache.combine reads) writes one weighted reward per "
     "completion, so build_groups.py merge would drop every group as bad_flags. Build the arms locally instead: write "
     "the White Circle per-policy flag rows, run `python build_groups.py merge ... --case-ids <ids>`, then upload the "
@@ -265,6 +270,43 @@ def groups_generation(groups_root: str) -> str:
     return str(build_groups.resolve_generation(groups_root)[0])
 
 
+@app.function(
+    image=halo_cpu_image,
+    volumes={VOLUME_MOUNT: volume},
+    timeout=6 * 3600,
+    memory=CPU_CHECK_MEMORY,
+)
+def cpu_checks(action: str, target: str, label: str = "") -> dict:
+    """CPU-only Volume checks, outside the 8xB200 container: no GPU is requested.
+
+    ``action='export'`` resolves the generation directory and checks the groups' recorded export digest against the
+    V2 export on the Volume before anything trains. ``action='params'`` reads the newest checkpoint under the
+    attempt's output directory, binds it in ``generation.json`` and requires at least one tensor to differ from the
+    V2 export after training. The local entrypoint calls both around ``train``.
+    """
+    sys.path.insert(0, RL_DIR)
+    if action == "export":
+        import build_groups
+        import collect_rollouts
+
+        data_dir, resolved = build_groups.resolve_generation(target)
+        report = json.loads((data_dir / "report.json").read_text(encoding="utf-8"))
+        collect_rollouts.check_export(report.get("export_digest"), MODEL_DIR)
+        return {"generation": resolved, "export_digest": report.get("export_digest")}
+    if action == "params":
+        import param_check
+        import train_attempt
+
+        checkpoint = param_check.latest_checkpoint(target)
+        if checkpoint is None:
+            raise SystemExit(f"no safetensors checkpoint under {target}: the parameter-change check cannot run")
+        train_attempt.bind_checkpoint(Path(target).parent, checkpoint)
+        volume.commit()
+        return {"checkpoint": str(checkpoint),
+                **param_check.require_change(MODEL_DIR, checkpoint, label=label or "checkpoint vs the V2 export")}
+    raise SystemExit(f"cpu_checks action must be 'export' or 'params', got {action!r}")
+
+
 def pilot_spec(spec: dict) -> dict:
     """The pilot's copy of an arm config. Eight groups make one optimizer step, so the real run's warmup would keep
     it at learning rate 0, and the real run's ``test_size: 0.05`` would hold at least one of the eight groups out of
@@ -285,16 +327,18 @@ def pilot_spec(spec: dict) -> dict:
     timeout=24 * 3600,
 )
 def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot: bool = False, generation: str = "") -> str:
-    """One offline-GRPO run for arm 'a' (task score) or 'b' (task score x White Circle pass fraction).
+    """One offline-GRPO run for arm 'a' (V2 verdict-gated findings reward) or 'b' (V2 White Circle reward).
 
     ``groups`` is a generation directory (what the score step returned) or the groups root, whose ``CURRENT`` pointer
     is resolved once here; ``generation`` pins an id and refuses any other. The run's config copy names the
     resolved arm file and the run records the generation, so both arms can be shown to have trained on one.
-    Refuses to start when the report is not from a verified merge (`verified` must be true), when the group report's export digest is not the digest of the export on the Volume, when the
+    Refuses to start when the report is not from a verified merge (`verified` must be true), when the group report's
+    reward spec differs from ``soft_reward.reward_spec()``, when the generation is not the resolved one, when the
     arm could train on no unequal-reward group once Halo has held out `test_size` of the groups and trimmed the rows
     to equal batches across the 8 DP ranks (`arm_guard.py`), or when the config's `max_prompt_length` /
-    `max_completion_length` is not the cap the merge counted against (Halo would truncate silently). After the run it
-    compares the newest checkpoint with the V2 export and fails when no parameter changed (`param_check.py`).
+    `max_completion_length` is not the cap the merge counted against (Halo would truncate silently). The export
+    digest and the parameter-change check run on CPU in ``cpu_checks``, called by the local entrypoint around this
+    function.
     """
     if arm not in ("a", "b"):
         raise ValueError(f"arm must be 'a' or 'b', got {arm!r}")
@@ -303,8 +347,6 @@ def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot:
     sys.path.insert(0, RL_DIR)
     import arm_guard
     import build_groups
-    import collect_rollouts
-    import param_check
     import soft_reward
     import train_attempt
 
@@ -319,10 +361,6 @@ def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot:
         raise SystemExit(f"{data_dir}/report.json has a reward spec that differs from the current soft_reward settings")
     if report.get("generation") != resolved:
         raise SystemExit(f"{data_dir}/report.json is generation {report.get('generation')}, not {resolved}")
-    try:
-        collect_rollouts.check_export(report.get("export_digest"), MODEL_DIR)
-    except collect_rollouts.ManifestMismatch as error:
-        raise SystemExit(f"the groups were not built from the export on the Volume: {error}") from error
     lengths = report.get("lengths")
     if not lengths or lengths.get("cap") != spec["max_prompt_length"]:
         raise SystemExit(
@@ -363,12 +401,6 @@ def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot:
         cwd=REMOTE_REPO,
         env=TORCHRUN_ENV,
     )
-    volume.commit()
-    checkpoint = param_check.latest_checkpoint(output_dir)
-    if checkpoint is None:
-        raise SystemExit(f"no safetensors checkpoint under {output_dir}: the parameter-change check cannot run")
-    train_attempt.bind_checkpoint(attempt, checkpoint)
-    print(json.dumps(param_check.require_change(MODEL_DIR, checkpoint, label=f"arm {arm} vs the V2 export")), flush=True)
     volume.commit()
     return output_dir
 
@@ -437,8 +469,11 @@ def main(
     elif step == "train":
         generation_dir = groups_generation.remote(f"{DATA_DIR}/groups/{run_tag}")  # resolved once for every arm
     if step == "train":
+        print(cpu_checks.remote("export", generation_dir))  # before any GPU container starts
         for one in ("a", "b") if arm == "both" else (arm,):
-            print(train.remote(one, generation_dir, run_tag, pilot, generation))
+            output_dir = train.remote(one, generation_dir, run_tag, pilot, generation)
+            print(output_dir)
+            print(cpu_checks.remote("params", output_dir, label=f"arm {one} vs the V2 export"))
 
 
 if __name__ == "__main__":

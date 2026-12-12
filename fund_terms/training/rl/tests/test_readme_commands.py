@@ -13,6 +13,8 @@ SMOKE = RL.parent / "local_smoke"
 HALO = RL.parents[2]
 SCRIPTS = {"collect_rollouts.py": RL / "collect_rollouts.py", "build_groups.py": RL / "build_groups.py",
            "param_check.py": RL / "param_check.py",
+           "select_groups.py": RL / "select_groups.py",
+           "preflight_gate.py": RL / "preflight_gate.py",
            "score_offline_grpo.py": HALO / "scripts" / "before_training" / "score_offline_grpo.py"}
 FLAG = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
 

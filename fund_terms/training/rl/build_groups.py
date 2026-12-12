@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build the two offline-GRPO dataset arms of an RL run from collected rollouts.
 
-Arm A rewards every completion with the V3 soft reward (``soft_reward.reward_a``: 0.3 x verdict + 0.7 x soft
-findings F1); arm B subtracts the V4 White Circle penalty (``soft_reward.wc_penalty``). A scored row carries
+Arm A rewards every completion with the V2 verdict-gated reward (``soft_reward.reward_a``: 0.0 unless the
+verdict is right and consistent with the findings, else 0.3 + 0.7 x soft findings F1); arm B prices the same
+gate with its White Circle term (``soft_reward.reward_b``), never negative. A scored row carries
 per-completion ``flags`` (one ``{policy_id: bool}`` dict per completion) instead of one pass fraction per
 completion. Only groups both arms can price are kept.
 """
@@ -23,8 +24,8 @@ from soft_reward import (
     POLICIES as WC_POLICIES,
     applicable_policies,
     reward_a,
+    reward_b,
     reward_spec,
-    wc_penalty,
 )
 from task_score import case_gold, case_prompt
 from transcripts import transcript_hash
@@ -242,8 +243,8 @@ def merge(
     """Match each rollout with its White Circle row by full transcript and price it for both arms; a
     group either joins both arms or neither.
 
-    Arm A is ``soft_reward.reward_a`` of each completion, arm B that reward minus ``soft_reward.wc_penalty``
-    for the row's ``flags`` (so arm B can be negative). A row whose flags are not one dict of bools per
+    Arm A is ``soft_reward.reward_a`` of each completion, arm B ``soft_reward.reward_b`` for the row's
+    ``flags`` (0.0 under the same gate, never negative). A row whose flags are not one dict of bools per
     completion, or that lacks a policy applying to one of its answers, is dropped as ``bad_flags``.
 
     With ``selected_ids`` only groups whose case ID is in the set are priced; the others are counted in
@@ -319,8 +320,8 @@ def merge(
         rewards_a = [score for score, _ in scored]
         flags = wc_row["flags"]
         rewards_b = [
-            a - wc_penalty(final, entry)
-            for a, final, entry in zip(rewards_a, finals, flags, strict=True)
+            reward_b(final, gold, prompt, entry)
+            for final, entry in zip(finals, flags, strict=True)
         ]
         if drop_equal and len(set(rewards_a)) == 1 and len(set(rewards_b)) == 1:
             dropped["equal_both"] += 1

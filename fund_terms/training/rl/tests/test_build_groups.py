@@ -60,14 +60,15 @@ def test_merge_rewards_and_row_shape():
         assert set(row) == {"prompt", "completions", "rewards"}
     assert a[0]["prompt"] == rollouts[0]["prompt"] == b[0]["prompt"]
     assert a[0]["completions"] == b[0]["completions"] == bg.to_unscored_rows(rollouts)[0]["completions"]
-    assert a[0]["rewards"] == [pytest.approx(x) for x in (1, 1, 0.7, 0)]
-    assert b[0]["rewards"] == [pytest.approx(x) for x in (1, 1, 0.7, 0)]
+    # V2 gates on the verdict: the two approvable answers score 1, the wrong-verdict one and the junk one 0.
+    assert a[0]["rewards"] == [pytest.approx(x) for x in (1, 1, 0, 0)]
+    assert b[0]["rewards"] == [pytest.approx(x) for x in (1, 1, 0, 0)]
     assert a[1]["rewards"] == [pytest.approx(1)] * 4
-    assert b[1]["rewards"] == [pytest.approx(x) for x in (1, 0.65, 0.3, 1)]
+    assert b[1]["rewards"] == [pytest.approx(x) for x in (1, 0.74, 0.48, 1)]
     assert a[2]["rewards"] == [0] * 4 and b[2]["rewards"] == [0] * 4
     for ra, rb in zip(a, b):
         assert all(0 <= x <= 1 for x in ra["rewards"])
-        assert all(-sr.WC_LAMBDA <= y <= x + 1e-12 for x, y in zip(ra["rewards"], rb["rewards"]))
+        assert all(0 <= y <= 1 for y in rb["rewards"])
 
 
 def test_merge_reward_a_matches_soft_reward():
@@ -98,10 +99,10 @@ def test_merge_report_clean_run():
     # conflict-0 reward_A all 1, missing-0 reward_A all 0 -> equal in arm A; arm B: missing-0 all 0 equal, conflict varies
     assert rep["equal_reward_groups"] == {"arm_a": 2, "arm_b": 1}
     assert rep["unequal_reward_groups"] == {"arm_a": 1, "arm_b": 2}
-    assert rep["mean_reward"]["arm_a"] == pytest.approx((2.7 + 4 + 0) / 12)
-    assert rep["mean_reward"]["arm_b"] == pytest.approx((2.7 + (1 + 0.65 + 0.3 + 1) + 0) / 12)
-    assert rep["reward"] == {"verdict_weight": 0.3, "findings_weight": 0.7, "credit": [0.0, 0.5, 0.75, 1.0],
-                             "wc_lambda": 0.7, "policies": list(POLICIES)}
+    assert rep["mean_reward"]["arm_a"] == pytest.approx((2 + 4 + 0) / 12)
+    assert rep["mean_reward"]["arm_b"] == pytest.approx((2 + (1 + 0.74 + 0.48 + 1) + 0) / 12)
+    assert rep["reward"] == {"formula": "v2", "verdict_weight": 0.3, "findings_weight": 0.7,
+                             "credit": [0.0, 0.5, 0.75, 1.0], "wc_lambda": 0.7, "policies": list(POLICIES)}
     # applicable kept answers: two approvable (unresolved fact), four with a conflict finding (rule + internal)
     assert rep["flag_rates"][UNRESOLVED] == 0.0 and rep["flag_rates"][VAGUE] == 0.0
     assert rep["flag_rates"][RULE_CONFLICT] == pytest.approx(2 / 4)

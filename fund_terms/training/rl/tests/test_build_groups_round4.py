@@ -176,5 +176,9 @@ def test_train_writes_generation_json_after_the_guard_into_a_fresh_attempt_dir()
     body = inspect.getsource(modal_app.train._raw_f_)
     assert "require_verified(report)" in body
     assert body.index("check_arm_can_learn") < body.index("new_attempt_dir") < body.index("write_generation")
-    assert body.index("write_generation") < body.index("torchrun") < body.index("bind_checkpoint")
+    assert body.index("write_generation") < body.index("torchrun")
+    # the checkpoint is bound by the CPU-only check after training, never inside the GPU container
+    checks = inspect.getsource(modal_app.cpu_checks._raw_f_)
+    assert checks.index("latest_checkpoint") < checks.index("bind_checkpoint") < checks.index("require_change")
+    assert "bind_checkpoint" not in body
     assert '"generation.json"' not in body.replace("train_attempt", "")  # written only through the helper

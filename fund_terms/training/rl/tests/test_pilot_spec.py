@@ -17,7 +17,7 @@ def test_pilot_spec_keeps_every_group_in_training(arm):
     assert pilot["test_size"] is None
     assert pilot["eval_strategy"] == "no"
     assert "eval_steps" not in pilot and "num_eval_examples" not in pilot
-    assert spec["test_size"] == 0.05  # the checked-in config is untouched
+    assert spec["test_size"] is None  # the checked-in config already trains on every group
     assert {k: v for k, v in pilot.items() if k not in spec or spec[k] == v} == {
         k: v for k, v in spec.items() if k in pilot and pilot[k] == v
     }

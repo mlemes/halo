@@ -31,6 +31,7 @@ def test_near_miss_prices_a_worsening_edit_at_exactly_zero(checks, tmp_path, mon
     assert asserted["worsening_edit"] == 0.0 and 0.0 < asserted["near_miss"] < 1.0
 
 
+@pytest.mark.skipif(not FIXTURES.is_file(), reason="eval fixtures are not in git (see eval/fixtures/make_fixtures.py)")
 def test_near_miss_refuses_a_file_without_a_single_conflict_case(checks, tmp_path):
     import task_score
 

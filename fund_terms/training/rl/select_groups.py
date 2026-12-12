@@ -1,33 +1,48 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Rank collected rollout groups for the next RL round: keep the ones the soft reward can tell apart.
+"""Select the rollout groups of the next RL round: per country, stratified by gold verdict.
 
-A group is eligible when the spread of arm A's reward over its completions reaches a floor that depends on the
-gold verdict: 0.1 for an ``approvable`` or ``insufficient_information`` case, 0.2 for a ``not_approvable`` one.
-A group whose answers all score alike teaches nothing, whatever its mean.
+The previous selector ranked whole countries and ``--top`` took the first N of each, so an ``approvable`` or
+``insufficient_information`` block always filled the list and ``not_approvable`` groups, the ones that teach the
+verdict, were never trained on. This one spends a quota per country instead (default 55% ``not_approvable``, 30%
+``insufficient_information``, 15% ``approvable``) and samples each (country, verdict) bucket by arm A's reward spread.
 
-Within a country the eligible groups are ranked in two blocks — ``approvable`` and
-``insufficient_information`` first, then ``not_approvable`` — and inside a block the case versions are
-interleaved so that a long run does not train on one template only: the next group comes from the version
-with the lowest taken/share ratio (ties by larger share, then version key), and each version's own order is by
-descending spread, then case ID. Only train-split cases whose prompt is the rollout's one user message are
-ranked; the other groups are skipped.
+A group is eligible when :func:`rank_groups` accepts it (unique train-split case, exactly the case's prompt, a
+known gold verdict, and a spread at or above the verdict's floor), when the spread of arm A's reward over its
+completions is greater than 0, and, with ``flag_ids``, when its case ID has White Circle flag rows. Within a bucket
+the picks are weighted by the spread, without replacement, seeded by ``seed``; at most one case per
+``case["source_sha256"]`` is selected across the whole run (two versions of one source case are one case).
 
-Usage: select_groups.py --rollouts R --cases C --out-dir D [--top N]
+A bucket with fewer eligible groups than its target, or a country whose chosen verdict shares fall below
+``min_share``, raises :class:`SelectionError` and the CLI writes nothing.
+
+Usage: select_groups.py --rollouts R --cases C --out-dir D --per-country N --seed S
+       [--flags WC_FLAG_ROWS_JSONL] [--quota k=v,...] [--min-share k=v,...]
 """
 import argparse
+import hashlib
 import json
+import math
+import random
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
 import _paths  # noqa: F401
 import task_score as ts
-from build_groups import _text  # one definition of a completion's text
+from build_groups import _text, _wc_index  # one definition of a completion's text and the flag-row index
 from collect_rollouts import read_jsonl
 from soft_reward import reward_a
 
 SPREAD_FLOOR = {"approvable": 0.1, "insufficient_information": 0.1, "not_approvable": 0.2}
 BLOCKS = (("approvable", "insufficient_information"), ("not_approvable",))
+VERDICTS = ("not_approvable", "insufficient_information", "approvable")
+DEFAULT_QUOTA = {"not_approvable": 0.55, "insufficient_information": 0.30, "approvable": 0.15}
+DEFAULT_MIN_SHARE = {"not_approvable": 0.5, "insufficient_information": 0.2, "approvable": 0.1}
 EPS = 1e-9
+
+
+class SelectionError(SystemExit, ValueError):
+    """A selection the quota cannot satisfy; also a CLI failure (non-zero exit)."""
 
 
 def _rows(value) -> list[dict]:
@@ -52,7 +67,7 @@ def _prompt_matches(prompt, case: dict) -> bool:
 def _interleave(buckets: dict[str, list[dict]]) -> list[dict]:
     """Take from the version with the lowest taken/share ratio until every version is exhausted; ties go to the
     larger share, then to the version key. Each bucket is already in its own order (spread, then case ID)."""
-    taken = {key: 0 for key in buckets}
+    taken = dict.fromkeys(buckets, 0)
     out = []
     total = sum(len(rows) for rows in buckets.values())
     while len(out) < total:
@@ -146,34 +161,208 @@ def rank_groups(rollouts, cases) -> dict[str, list[dict]]:
     return {country: _rank(rows) for country, rows in eligible.items()}
 
 
+def _quota_and_shares(quota, min_share) -> tuple[dict, dict]:
+    """Both settings over every verdict, defaults filled in for the ones a caller leaves out."""
+    quota = {**DEFAULT_QUOTA, **(quota or {})}
+    min_share = {**DEFAULT_MIN_SHARE, **(min_share or {})}
+    unknown = (set(quota) | set(min_share)) - set(VERDICTS)
+    if unknown:
+        raise SelectionError(f"unknown verdict(s) {sorted(unknown)}; the verdicts are {list(VERDICTS)}")
+    if any(value < 0 for value in quota.values()):
+        raise SelectionError(f"quota values must be >= 0, got {quota}")
+    if sum(quota.values()) <= 0:
+        raise SelectionError("the quota must give some verdict a positive share")
+    return quota, min_share
+
+
+def _targets(quota: dict, per_country: int) -> dict[str, int]:
+    """``quota x per_country`` per verdict, largest-remainder rounded to sum exactly to ``per_country``.
+
+    Ties between equal remainders go in ``VERDICTS`` order, so the result does not depend on dict insertion.
+    """
+    total = sum(quota.values())
+    raw = {verdict: quota.get(verdict, 0.0) / total * per_country for verdict in VERDICTS}
+    targets = {verdict: int(math.floor(raw[verdict])) for verdict in VERDICTS}
+    remaining = per_country - sum(targets.values())
+    order = sorted(VERDICTS, key=lambda verdict: (-(raw[verdict] - targets[verdict]), VERDICTS.index(verdict)))
+    for verdict in order[:remaining]:
+        targets[verdict] += 1
+    return targets
+
+
+def _weighted_pick(rng: random.Random, rows: list[dict]) -> int:
+    """The index of one row drawn with probability proportional to its spread (uniform when all spreads are 0)."""
+    weights = [max(float(row["spread"]), 0.0) for row in rows]
+    total = sum(weights)
+    if total <= 0:
+        return rng.randrange(len(rows))
+    point = rng.random() * total
+    cumulative = 0.0
+    for index, weight in enumerate(weights):
+        cumulative += weight
+        if point < cumulative:
+            return index
+    return len(rows) - 1
+
+
+def select_stratified(rollouts, cases, flag_ids, per_country: int, quota: dict | None = None,
+                      seed: int = 0, min_share: dict | None = None) -> tuple[list[dict], dict]:
+    """Select ``per_country`` groups per country by verdict quota and arm A spread.
+
+    ``flag_ids`` restricts the pool to those case IDs (``None`` = no restriction). Returns the selected rows,
+    sorted by country, then verdict, then case ID, and a report with ``seed``, ``per_country``, ``quota``,
+    ``min_share`` and ``counts[country][verdict]``.
+    """
+    if per_country < 0:
+        raise SelectionError(f"--per-country must be >= 0, got {per_country}")
+    quota, min_share = _quota_and_shares(quota, min_share)
+    if isinstance(flag_ids, (str, Path)) and Path(flag_ids).is_file():
+        flag_ids = {line.strip() for line in Path(flag_ids).read_text(encoding="utf-8").splitlines() if line.strip()}
+    flag_ids = None if flag_ids is None else set(flag_ids)
+    cases = _rows(cases)
+    by_id = {case.get("id"): case for case in cases}
+    ranked = rank_groups(rollouts, cases)
+
+    eligible: dict[str, list[dict]] = {}
+    for country, rows in ranked.items():
+        kept = []
+        for row in rows:
+            if row["spread"] <= EPS:
+                continue
+            if flag_ids is not None and row["case_id"] not in flag_ids:
+                continue
+            case = by_id.get(row["case_id"]) or {}
+            kept.append({**row, "_source": case.get("source_sha256") or f"id:{row['case_id']}"})
+        if kept:
+            eligible[country] = kept
+
+    targets = _targets(quota, per_country)
+    if not eligible:
+        raise SelectionError(
+            "no eligible groups: check the case split and prompt match, the flag IDs and the reward spread"
+        )
+    used_sources: set = set()
+    selected: list[dict] = []
+    counts: dict[str, dict[str, int]] = {}
+    for country in sorted(eligible):
+        counts[country] = dict.fromkeys(VERDICTS, 0)
+        for verdict in VERDICTS:
+            need = targets[verdict]
+            if need == 0:
+                continue
+            bucket = sorted((row for row in eligible[country] if row["gold_overall"] == verdict),
+                            key=lambda row: row["case_id"])
+            if len(bucket) < need:
+                raise SelectionError(
+                    f"{country}/{verdict}: {len(bucket)} eligible group(s) for a target of {need}; collect more "
+                    f"rollouts or lower --per-country"
+                )
+            rng = random.Random(seed)
+            candidates = [row for row in bucket if row["_source"] not in used_sources]
+            picks: list[dict] = []
+            while len(picks) < need:
+                if not candidates:
+                    raise SelectionError(
+                        f"{country}/{verdict}: only {len(picks)} distinct source case(s) are left for a target of "
+                        f"{need}; two versions of one source_sha256 are one case"
+                    )
+                index = _weighted_pick(rng, candidates)
+                row = candidates.pop(index)
+                picks.append(row)
+                used_sources.add(row["_source"])
+            selected.extend(picks)
+            counts[country][verdict] = len(picks)
+        total = sum(counts[country].values())
+        for verdict in VERDICTS:
+            share = counts[country][verdict] / total if total else 0.0
+            if share + EPS < min_share[verdict]:
+                raise SelectionError(
+                    f"{country}: {verdict} is {share:.1%} of the selection, below the {min_share[verdict]:.1%} "
+                    f"minimum; collect more {verdict} groups or lower --min-share"
+                )
+
+    selected.sort(key=lambda row: (row["country"], row["gold_overall"], row["case_id"]))
+    report = {
+        "seed": seed,
+        "per_country": per_country,
+        "quota": quota,
+        "min_share": min_share,
+        "counts": counts,
+    }
+    return selected, report
+
+
+def _parse_pairs(text: str | None, name: str, defaults: dict) -> dict:
+    """``k=v,k=v`` merged over ``defaults``; an unknown key or a non-numeric value is a CLI error."""
+    values = dict(defaults)
+    if not text:
+        return values
+    for item in text.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        key, separator, value = item.partition("=")
+        if not separator or key.strip() not in VERDICTS:
+            raise SelectionError(f"--{name} entries are verdict=number over {list(VERDICTS)}, got {item!r}")
+        try:
+            values[key.strip()] = float(value)
+        except ValueError as error:
+            raise SelectionError(f"--{name} value {value!r} for {key.strip()} is not a number") from error
+    return values
+
+
+def flag_ids_from_rows(wc_rows) -> set:
+    """The case IDs whose White Circle flag rows are present and unambiguous (``build_groups._wc_index``)."""
+    matched, ambiguous = _wc_index(_rows(wc_rows))
+    return {
+        row.get("case_id")
+        for key, row in matched.items()
+        if key not in ambiguous and row.get("case_id") is not None
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rollouts", required=True)
     parser.add_argument("--cases", required=True)
-    parser.add_argument(
-        "--out-dir", required=True, help="holds ranked-<country>.txt (IDs, best first), ranked.jsonl and, with --top, selected.txt"
-    )
-    parser.add_argument("--top", type=int, help="also write selected.txt: the first N of each country, countries sorted")
+    parser.add_argument("--out-dir", required=True, help="holds selected.txt and selection.json")
+    parser.add_argument("--top", type=int, help="removed: it filled every slot from the top of the ranking")
+    parser.add_argument("--per-country", type=int, default=None, help="groups to select per country")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--flags", help="White Circle flag rows (JSONL); only those case IDs are eligible")
+    parser.add_argument("--quota", help="verdict=share over the selection, e.g. not_approvable=0.55,...")
+    parser.add_argument("--min-share", help="minimum verdict share per country, e.g. not_approvable=0.5,...")
     args = parser.parse_args(argv)
-    ranked = rank_groups(args.rollouts, args.cases)
+    if args.top is not None:
+        parser.error("--top is gone: it took the first N of each country's ranking, so the approvable block filled "
+                     "the list. Use --per-country N with --quota to spend the slots across verdicts.")
+    if args.per_country is None:
+        parser.error("--per-country N is required (the number of groups to select per country)")
+    quota = _parse_pairs(args.quota, "quota", DEFAULT_QUOTA)
+    min_share = _parse_pairs(args.min_share, "min-share", DEFAULT_MIN_SHARE)
+    try:
+        flag_ids = flag_ids_from_rows(args.flags) if args.flags else None
+        selected, report = select_stratified(
+            args.rollouts, args.cases, flag_ids, args.per_country, quota=quota, seed=args.seed,
+            min_share=min_share,
+        )
+    except SelectionError as error:
+        print(str(error), file=sys.stderr)
+        return 2
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    for country in sorted(ranked):
-        (out / f"ranked-{country}.txt").write_text(
-            "".join(f"{row['case_id']}\n" for row in ranked[country]), encoding="utf-8"
-        )
-    with (out / "ranked.jsonl").open("w", encoding="utf-8") as handle:
-        for country in sorted(ranked):
-            for row in ranked[country]:
-                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-    summary: dict = {"countries": sorted(ranked), "groups": {country: len(ranked[country]) for country in sorted(ranked)}}
-    if args.top is not None:
-        selected = [
-            row["case_id"] for country in sorted(ranked) for row in ranked[country][: max(args.top, 0)]
-        ]
-        (out / "selected.txt").write_text("".join(f"{case_id}\n" for case_id in selected), encoding="utf-8")
-        summary["selected"] = len(selected)
-    print(json.dumps(summary, ensure_ascii=False))
+    ids = [row["case_id"] for row in selected]
+    text = "".join(f"{case_id}\n" for case_id in ids)
+    (out / "selected.txt").write_text(text, encoding="utf-8")
+    summary = {
+        "seed": args.seed,
+        "per_country": args.per_country,
+        "quota": quota,
+        "counts": report["counts"],
+        "selected_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    }
+    (out / "selection.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps({"selected": len(ids), "countries": sorted(report["counts"])}, ensure_ascii=False))
     return 0
 
 

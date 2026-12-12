@@ -90,7 +90,7 @@ def test_merge_prices_both_arms():
     clean = [raw([], "approvable")] * 4
     conflict = [raw([MISSING], "approvable")] * 4  # wrong verdict, no finding match: arm A is 0
     rollouts = [rollout("c-clean", clean), rollout("c-conflict", conflict)]
-    wc = [wc_row("c-clean", clean, [flags() for _ in clean]),
+    wc = [wc_row("c-clean", clean, [flags(), flags((UNRESOLVED,)), flags(), flags()]),
           wc_row("c-conflict", conflict, [flags((UNRESOLVED,)), flags(), flags((UNRESOLVED, VAGUE)), flags()])]
     arm_a, arm_b, report = build_groups.merge(rollouts, CASES, wc)
 
@@ -98,11 +98,11 @@ def test_merge_prices_both_arms():
     assert [set(row) for row in arm_b] == [{"prompt", "completions", "rewards"}] * 2
     assert arm_a[0]["completions"] == [[{"role": "assistant", "content": raw([], "approvable")}]] * 4
     assert arm_a[0]["rewards"] == [1.0] * 4
-    assert arm_b[0]["rewards"] == [1.0] * 4  # nothing flagged: arm B is arm A
+    # the approvable answer applies the unresolved-fact policy; flagging it gives w=1 -> 0.30 + 0.60 * 0.3
+    assert arm_b[0]["rewards"] == [1.0, 0.48, 1.0, 1.0]
     assert arm_a[1]["rewards"] == [0.0] * 4  # the wrong verdict is worth nothing
-    # the answered policies are the unresolved fact and the vague question; 0.7 is split over them
-    assert arm_b[1]["rewards"] == [-0.35, 0.0, -0.7, 0.0]
-    assert all(-0.7 <= y <= x + 1e-12 for x, y in zip(arm_a[1]["rewards"], arm_b[1]["rewards"]))
+    assert arm_b[1]["rewards"] == [0.0] * 4  # arm B is gated the same way, so it is never negative
+    assert all(0 <= y <= 1 for row in arm_b for y in row["rewards"])
     assert report["rollout_groups"] == 2 and report["kept"] == 2
     assert report["dropped"] == {reason: 0 for reason in build_groups.DROP_REASONS}
     assert report["group_size"] == 4 and report["lengths"] is None
@@ -110,7 +110,7 @@ def test_merge_prices_both_arms():
     assert report["equal_reward_groups"] == {"arm_a": 2, "arm_b": 1}
     assert report["unequal_reward_groups"] == {"arm_a": 0, "arm_b": 1}
     assert report["mean_reward"]["arm_a"] == 0.5
-    assert math.isclose(report["mean_reward"]["arm_b"], (4.0 - 0.35 - 0.7) / 8)
+    assert math.isclose(report["mean_reward"]["arm_b"], (1.0 + 0.48 + 1.0 + 1.0) / 8)
     assert set(report["flag_rates"]) == set(POLICIES)
 
 

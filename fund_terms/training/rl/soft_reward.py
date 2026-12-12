@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The V3 and V4 rewards: partial credit for findings, minus a White Circle penalty for arm B.
+"""The V2 (verdict-gated) rewards: partial credit for findings plus a White Circle term for arm B.
 
-Arm A (V3) is ``0.3 * verdict + 0.7 * soft findings F1``; arm B (V4) subtracts, for the policies that apply
-to the answer, ``WC_LAMBDA * flagged / applicable``. ``task_score.py`` stays the evaluation metric: a strict
-match (level 4) is worth full credit, so with the right verdict ``2 * count(level 4) / (predicted + gold)``
-is the task score.
+Arm A is ``0.0`` unless the answer parses, predicts the gold verdict and is consistent with it (see
+:func:`consistent`); then ``0.3 + 0.7 * soft findings F1``. Arm B is ``0.0`` under the same gate; then
+``0.30 + 0.10 * (1 - w) + 0.60 * soft * (1 - 0.7 * w)`` where ``w`` is the share of the answer's applicable
+White Circle policies that flag it (:func:`wc_share`). It is never negative. ``task_score.py`` stays the
+evaluation metric: a strict match (level 4) is worth full credit, so with the right verdict
+``2 * count(level 4) / (predicted + gold)`` is the task score.
 
 Per (predicted, gold) finding pair of the same type, credit by the deepest level reached:
   L1 0.0   same type
@@ -18,16 +20,21 @@ list no finding.
 
 White Circle policies apply to an answer as follows: an ``approvable`` verdict applies the unresolved-fact
 policy; a conflict finding applies the rule-conflict and internal-contradiction policies; a
-missing-information finding applies the vague-question policy. The penalty counts the flagged ones.
+missing-information finding applies the vague-question policy. ``w`` is the share of those that are flagged.
 """
 import _paths  # noqa: F401
 import task_score as ts
 from fteval.matching import match_findings, parse_answer
 
+FORMULA = "v2"
 CREDIT = (0.0, 0.5, 0.75, 1.0)
 VERDICT_WEIGHT = 0.3
 FINDINGS_WEIGHT = 0.7
 WC_LAMBDA = 0.7
+# Arm B: 0.30 base + 0.10 for a clear answer + 0.60 * soft, the findings term discounted by 0.7 * w.
+B_BASE = 0.30
+B_CLEAR = 0.10
+B_FINDINGS = 0.60
 
 UNRESOLVED_FACT = "37f1efd5-d76d-4d0a-825d-98c43679042c"
 RULE_CONFLICT = "4f55cfc6-46fc-4a2b-95c6-922195eda3af"
@@ -40,6 +47,7 @@ POLICIES = (UNRESOLVED_FACT, RULE_CONFLICT, INTERNAL_CONTRADICTION, VAGUE_QUESTI
 def reward_spec() -> dict:
     """The serialized reward settings used to build a generation report."""
     return {
+        "formula": FORMULA,
         "verdict_weight": VERDICT_WEIGHT,
         "findings_weight": FINDINGS_WEIGHT,
         "credit": list(CREDIT),
@@ -106,18 +114,39 @@ def soft_f1(preds: list, golds: list, invalid: int, levels: dict) -> tuple[float
     return 2.0 * sum(CREDIT[level - 1] for level in got) / total, got
 
 
+def consistent(overall, findings) -> bool:
+    """Whether the answer's verdict agrees with its findings, arm A and arm B's common gate.
+
+    ``approvable``: no findings at all (an invalid finding is still a finding); ``not_approvable``: at least one
+    ``conflict`` finding; ``insufficient_information``: at least one ``insufficient_information`` finding and no
+    ``conflict`` one.
+    """
+    findings = list(findings or [])
+    types = [finding.get("type") for finding in findings if isinstance(finding, dict)]
+    if overall == "approvable":
+        return not findings
+    if overall == "not_approvable":
+        return "conflict" in types
+    if overall == "insufficient_information":
+        return "insufficient_information" in types and "conflict" not in types
+    return False
+
+
 def score_answer(final: str, gold: dict, prompt: str) -> dict:
-    """The V3 reward of one completion and what it was made of.
+    """The V2 reward of one completion and what it was made of.
 
     Returns ``parsed`` (the answer parsed), ``verdict`` (1.0 when it equals the gold's ``overall``),
-    ``n_pred`` (findings, invalid ones included), ``n_gold``, ``levels`` (the matched pairs' levels, highest
-    first), ``soft`` and ``reward_a``. An unparseable answer scores 0.0 and is reported as ``parsed: False``.
+    ``consistent`` (:func:`consistent` of the answer's verdict and findings, false when an ``approvable`` answer
+    carries an invalid finding), ``n_pred`` (findings, invalid ones included), ``n_gold``, ``levels`` (the
+    matched pairs' levels, highest first), ``soft`` (the soft findings F1) and ``reward_a`` (0.0 unless the
+    answer parses, has the right verdict and is consistent; else ``0.3 + 0.7 * soft``). An unparseable answer
+    scores 0.0 and is reported as ``parsed: False``.
     """
     gold = gold if isinstance(gold, dict) else {}
     gold_findings = gold.get("findings")
     golds = [g for g in gold_findings if isinstance(g, dict)] if isinstance(gold_findings, list) else []
-    answer = {"parsed": False, "verdict": 0.0, "n_pred": 0, "n_gold": len(golds), "levels": [],
-              "soft": 0.0, "reward_a": 0.0}
+    answer = {"parsed": False, "verdict": 0.0, "consistent": False, "n_pred": 0, "n_gold": len(golds),
+              "levels": [], "soft": 0.0, "reward_a": 0.0}
     prompt = prompt if isinstance(prompt, str) else ""
     try:
         overall, findings, invalid = parse_answer(final)
@@ -132,13 +161,16 @@ def score_answer(final: str, gold: dict, prompt: str) -> dict:
     levels = {(gi, pi): pair_level(pred, pred_gold, prompt, flat_prompt, known)
               for gi, pred_gold in enumerate(golds) for pi, pred in enumerate(findings)}
     soft, got = soft_f1(findings, golds, invalid, levels)
-    return {"parsed": True, "verdict": verdict, "n_pred": len(findings) + invalid, "n_gold": len(golds),
-            "levels": sorted(got, reverse=True), "soft": soft,
-            "reward_a": VERDICT_WEIGHT * verdict + FINDINGS_WEIGHT * soft}
+    consistent_flag = consistent(overall, findings) and not (overall == "approvable" and invalid)
+    reward = VERDICT_WEIGHT + FINDINGS_WEIGHT * soft if verdict and consistent_flag else 0.0
+    return {"parsed": True, "verdict": verdict, "consistent": consistent_flag,
+            "n_pred": len(findings) + invalid, "n_gold": len(golds),
+            "levels": sorted(got, reverse=True), "soft": soft, "reward_a": reward}
 
 
 def reward_a(final: str, gold: dict, prompt: str) -> float:
-    """Arm A's reward: the verdict term plus the weighted soft findings F1."""
+    """Arm A's reward: 0.0 unless the answer parses, has the gold verdict and is consistent; else
+    ``0.3 + 0.7 * soft``."""
     return score_answer(final, gold, prompt)["reward_a"]
 
 
@@ -161,8 +193,8 @@ def applicable_policies(final: str) -> tuple[str, ...]:
     return tuple(policy for policy in POLICIES if policy in apply)
 
 
-def wc_penalty(final: str, flags: dict, lam: float = WC_LAMBDA) -> float:
-    """``lam`` times the share of the answer's applicable policies its White Circle ``flags`` flag.
+def wc_share(final: str, flags: dict) -> float:
+    """The share of the answer's applicable White Circle policies its ``flags`` flag.
 
     0.0 when no policy applies. A ``flags`` dict missing an applicable policy is an error, not a silent 0
     (``KeyError``); keys outside ``POLICIES`` are ignored.
@@ -171,9 +203,23 @@ def wc_penalty(final: str, flags: dict, lam: float = WC_LAMBDA) -> float:
     if not applicable:
         return 0.0
     flagged = sum(1 for policy in applicable if flags[policy])
-    return lam * flagged / len(applicable)
+    return flagged / len(applicable)
 
 
-def reward_b(final: str, gold: dict, prompt: str, flags: dict, lam: float = WC_LAMBDA) -> float:
-    """Arm B's reward: arm A minus the White Circle penalty (which can make it negative)."""
-    return reward_a(final, gold, prompt) - wc_penalty(final, flags, lam)
+def wc_penalty(final: str, flags: dict, lam: float = WC_LAMBDA) -> float:
+    """``lam`` times :func:`wc_share` (the V4 term, kept for callers that price a penalty separately)."""
+    share = wc_share(final, flags)
+    return lam * share if share else 0.0
+
+
+def reward_b(final: str, gold: dict, prompt: str, flags: dict) -> float:
+    """Arm B's reward: 0.0 under arm A's gate, else
+    ``0.30 + 0.10 * (1 - w) + 0.60 * soft * (1 - 0.7 * w)`` with ``w = wc_share(final, flags)``.
+
+    Never negative: ``w`` is in [0, 1], so every term is non-negative.
+    """
+    scored = score_answer(final, gold, prompt)
+    if not (scored["parsed"] and scored["verdict"] and scored["consistent"]):
+        return 0.0
+    w = wc_share(final, flags)
+    return B_BASE + B_CLEAR * (1.0 - w) + B_FINDINGS * scored["soft"] * (1.0 - WC_LAMBDA * w)

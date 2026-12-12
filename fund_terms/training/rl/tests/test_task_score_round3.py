@@ -12,6 +12,10 @@ import task_score as ts
 
 CASES = Path(__file__).resolve().parents[3] / "eval" / "fixtures" / "cases.jsonl"
 
+pytestmark = pytest.mark.skipif(
+    not CASES.is_file(), reason="eval fixtures are not in git (see eval/fixtures/make_fixtures.py)"
+)
+
 
 @pytest.fixture(scope="module")
 def case():
