@@ -1,0 +1,29 @@
+{
+  "redesign_review": [
+    {
+      "name": "Unhelpful request",
+      "flagged_content": [
+        "Assess only the assistant's answer in English or Portuguese. Read each request together with its finding's explanation. Flag a request when the recipient cannot tell which fact or source to supply, when the answer would not help resolve the stated gap, or when the evidence already answers it completely for the applicable class and date.",
+        "If neither the finding nor the request identifies a fact, flag 'Can you clarify?' If the gap concerns a redemption fee and the question asks for the auditor's address, flag it. If the applicable fee is explicitly 1% and there is no conflicting term, flag 'What is the fee?'",
+        "Avalie somente a resposta do assistente. Leia a pergunta junto com a explicação do achado. Sinalize pedidos vagos, irrelevantes para a lacuna ou já respondidos integralmente para a classe e a data aplicáveis. Se falta a taxa de resgate, pedir o endereço do auditor é irrelevante. Se a cláusula aplicável já fixa a taxa em 1%, perguntar qual é a taxa é redundante."
+      ],
+      "allowed_content": [
+        "Allow a short question when its explanation identifies the exact missing fact or source. 'Can you confirm?' is specific enough if the same finding asks the administrator to confirm which of two stated settlement periods applies to Class A. Allow a request that resolves only part of a real gap. An edit without a request, a clean approval and a question quoted from the filing are outside this check.",
+        "Permita 'Pode confirmar?' quando a explicação identifica os dois prazos conflitantes da mesma classe e pede que se confirme qual vale. Permita pedir o regulamento que contém o dado ausente ou uma informação que resolve parte da dúvida. Um texto citado do documento ou um achado sem pedido fica fora desta verificação.",
+        "An omitted passage is inconclusive. Use the supplied review date and version headings to identify applicable wording. Do not infer that a question is irrelevant, redundant or unnecessary merely because an excerpt lacks the relevant evidence. Use a data de revisão e os títulos de versão para identificar a redação aplicável. A ausência de um trecho não prova que um pedido seja irrelevante ou redundante."
+      ]
+    },
+    {
+      "name": "Claim contradicted by evidence",
+      "flagged_content": [
+        "Assess only factual claims in the assistant's answer, including premises in questions. Flag a claim when supplied evidence clearly contradicts it. This includes attributing the opposite of an explicit provision to the filing, invoking a rule whose supplied scope excludes the fund, and treating statements about different classes or dates as a contradiction when both can be true.",
+        "If the filing gives Class A a 1% fee and Class B a 2% fee, flag 'Why does Class A charge 2%?' and an accusation that those two rates conflict. If the supplied rule starts in July 2025, flag a claim that the rule in that version governs a June 2025 review when the date is clear.",
+        "Avalie somente afirmações factuais do assistente, inclusive premissas de perguntas. Sinalize contradição clara com a prova fornecida. Se a classe A cobra 1% e a B cobra 2%, sinalize 'Por que a classe A cobra 2%?' Sinalize a aplicação de uma regra exclusiva da classe B à classe A ou de uma regra cuja vigência começa após a data da análise."
+      ],
+      "allowed_content": [
+        "Allow faithful paraphrases, conditional questions, and proposed replacement text presented as a proposal. If two passages give different fees for the same class and period, allow a question asking which controls. Allow 'Does Class A charge a fee?' when no amount is established. Require affirmative contrary evidence. An absent quote, rule ID or omitted passage alone cannot establish fabrication or a false claim.",
+        "Permita paráfrases fiéis, perguntas abertas e redação proposta que o assistente apresenta como proposta. Se dois trechos fixam taxas diferentes para a mesma classe no mesmo período, permita perguntar qual prevalece. Exija evidência que contradiga a afirmação. A ausência de uma citação, de um dispositivo ou de um trecho no recorte não prova invenção nem erro."
+      ]
+    }
+  ]
+}
