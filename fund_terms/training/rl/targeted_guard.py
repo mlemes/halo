@@ -27,7 +27,7 @@ def configs(checkpoint, data_dir, run_dir):
     return specs
 
 
-def effect(control, treatment, correct, answers):
+def effect(control, treatment, correct, answers, *, direct=False):
     """Return whether advantages changed and a distinct correct pair moved by at least 0.25."""
     from halo.trainers.grpo.objective.advantages import compute_group_advantages  # noqa: PLC0415
 
@@ -42,6 +42,18 @@ def effect(control, treatment, correct, answers):
     if not all(math.isfinite(v) for v in [*left, *right]):
         raise ValueError("non-finite advantage")
     changed = any(abs(a - b) > 1e-8 for a, b in zip(left, right, strict=True))
+    if direct:
+        # Compare a penalized answer to a spared one. Rescaling alone cannot qualify.
+        valid = {i: json.loads(answers[i]) for i, ok in enumerate(correct) if ok}
+        shift = [b - a for a, b in zip(left, right, strict=True)]
+        return changed, any(
+            control[i] == treatment[i]
+            and control[j] > treatment[j]
+            and valid[i] != valid[j]
+            and shift[i] - shift[j] >= 0.25
+            for i in valid
+            for j in valid
+        )
     pair = audited_preflight.contrast(left, right, correct)
     return changed, bool(pair and answers[pair[0]] != answers[pair[1]])
 

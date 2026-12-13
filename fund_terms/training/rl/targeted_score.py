@@ -152,7 +152,12 @@ async def policy_scores(rows, identity, term, cache, *, live=False):
     return flags, len(packets)
 
 
-def build(cases, rows, flags, retained):
+def measured_reward(score):
+    """Credit a correct verdict and keep the existing evidence and finding checks intact."""
+    return 0.20 + 0.80 * score["reward"] if score["correct"] else 0.0
+
+
+def build(cases, rows, flags, retained, *, measured=False):
     arms = ([], [])
     contrasts = Counter(BR=0, US=0)
     changes = Counter(BR=0, US=0)
@@ -167,8 +172,11 @@ def build(cases, rows, flags, retained):
         if row["case_id"] != case["id"] or row["prompt"] != [{"role": "user", "content": marked}]:
             raise ValueError("prompt does not match the selected training filing")
         scores = [redesign_score.task_score(original, gold, answer, passages=passages) for answer in answers]
+        if measured:
+            for item in scores:
+                item["reward"] = measured_reward(item)
         control, treatment = pair_rewards(scores, decisions_for_case)
-        changed, contrast = guard.effect(control, treatment, [s["correct"] for s in scores], answers)
+        changed, contrast = guard.effect(control, treatment, [s["correct"] for s in scores], answers, direct=measured)
         contrasts[country] += int(contrast)
         changes[country] += int(changed)
         for score, decision, a, b in zip(scores, decisions_for_case, control, treatment, strict=True):
@@ -265,17 +273,21 @@ def main():
         return
     arms, report = build(cases, rows, flags, retained)
     (manifest,) = rl._parse_jsonl(Path(str(args.rollouts) + ".manifest.json"))[0]
+    publish(arms, report, manifest, identity, n, args.model_dir, args.out)
+
+
+def publish(arms, report, manifest, identity, n, model_dir, out):
     report.update(
         manifest,
         policy_sha256=identity["spec_sha256"],
         deployment_sha256=digest(identity),
         receipts=n,
-        sampler_sha256=sampler(arms, report, args.model_dir),
+        sampler_sha256=sampler(arms, report, model_dir),
         verified=True,
     )
-    if build_groups.publish_arms(args.out, *arms, report, group_size=8):
+    if build_groups.publish_arms(out, arms[0], arms[1], report, group_size=8):
         raise ValueError("publication failed")
-    directory, _ = build_groups.resolve_generation(args.out)
+    directory, _ = build_groups.resolve_generation(out)
     report = json.loads((directory / "report.json").read_text())
     print(json.dumps(guard.authorization(report), sort_keys=True))  # noqa: T201
 
