@@ -28,13 +28,13 @@ track: "ft-nemotron"
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: ["modal", "openrouter", "firecrawl", "baseten", "white-circle"]
+partner_tracks: ["modal", "openrouter", "firecrawl", "baseten", "white-circle", "lovable"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Fund Terms Review on Nemotron 3.5 Lightning"
+title: "Fund Terms Review · Nemotron Lightning with White Circle"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "V2 is a supervised bilingual fund reviewer. It improved finding F1 but increased false approvals. V3 and V4 collapsed. V5-A did not clear the promotion criteria."
+description: "V6 RL B proposes edits and follow-up questions for Brazilian and US fund documents. White Circle changed reward weights on 45 of 96 selected training cases. B cleared more clean drafts but also missed more problems than SFT."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,8 +54,8 @@ base_commit: "4a6c0a60420262c1da8de11b32277a0d1bc1581b"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "python3 fund_terms/training/sft/retrain.py --out \"${TRAIN_OUT:-/tmp/fund-terms-v2}\""
-  config: "fund_terms/training/sft/configs/nemotron-3.5-lightning-ep8-lora-fund-terms.yaml"
+  command: "python3 fund_terms/training/rl/retrain_b.py --out \"${TRAIN_OUT:-/tmp/ft-v6-b}\""
+  config: "fund_terms/training/rl/config/grpo_v6_b.yaml"
   gpus: 8
   hardware: "B200"
   minutes: 180
@@ -68,18 +68,18 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: "strict finding micro-F1, mean over three evaluation seeds"
+  metric: "Mean strict finding F1 per case across three seeds"
   unit: "percent"
-  baseline: 4.02    # headline number WITHOUT your change (base commit, or the base model)
-  value: 15.03       # the same WITH it
+  baseline: 4.47
+  value: 22.61
   repeats: 3     # how many times you measured each side. At least 3.
   seed: 42
-  conditions: "SFT seed 42, max length 98304, effective batch 64 packed sequences, lowest validation loss at step 75 of 95. Eval seeds 0,1,2 on 1,483 frozen cases (827 BR, 656 US), one H100 PCIe 80 GB per run, vLLM 0.32.0, context 262144, thinking off, temperature 0.6, top_p 0.95, output cap 16384, concurrency 32. 480 minutes covers both scoring windows. Training took 9787 seconds. Budget 180 minutes including setup. The majority baseline achieved 86.51% accuracy. Providers and setup times differ. False approvals rose from 1 to 54 of 4338 adverse responses. The paired mean per-case F1 gain was 12.72 percentage points (95% interval 11.18 to 14.60, resampling 234 fund families)."    # anything else that fixes the measurement: batch size, context length, sampling settings
+  conditions: "Halo 1.3.0. Audited SFT step 29, then offline GRPO B with seed 42, 96 groups of eight and 12 updates on 8 B200s. Separate test on one Brev H100 PCIe, 300 cases from 30 filings across 24 families, 150 per country, seeds 0/1/2, temperature 0.6, top-p 0.95, 16384 output tokens, thinking disabled. Parsed empty pairs score one. Unparsed answers score zero."
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: [{label: "Verdict accuracy (%)", baseline: 62.26, value: 84.67}, {label: "Strict finding precision (%)", baseline: 3.59, value: 19.90}, {label: "Strict finding recall (%)", baseline: 4.56, value: 12.08}, {label: "Strict finding F1 (%)", baseline: 4.02, value: 15.03}, {label: "Verdict macro-F1 (%)", baseline: 26.89, value: 52.73}, {label: "Per-case strict F1 (%)", baseline: 4.31, value: 17.03}, {label: "False approvals on adverse cases (%)", baseline: 0.02, value: 1.24}]
+  points: [{"label": "Strict finding F1 per case (%)", "baseline": 4.47, "value": 22.61}, {"label": "Verdict accuracy (%)", "baseline": 29.0, "value": 39.44}, {"label": "Strict finding micro F1 (%)", "baseline": 2.88, "value": 11.24}, {"label": "False approvals / 600", "baseline": 0, "value": 208}, {"label": "Correct verdicts / 900", "baseline": 261, "value": 355}, {"label": "Correct clean approvals / 300", "baseline": 0, "value": 146}, {"label": "Matched findings / 846", "baseline": 90, "value": 95}, {"label": "Parsed / 900", "baseline": 772, "value": 891}]
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -102,15 +102,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: "https://huggingface.co/gambitech/ft-nemotron-sft-v2/tree/c6cc4ff219bfa910c69b5f3478759f41f63679c9"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/mlemes/ft-nemotron-rl-v6-b/tree/5fe33dea4e156645770933c875bbdc390f5dbcfe"
                         # make it public for your final submission.
-  recipe: "fund_terms/training/sft/configs/nemotron-3.5-lightning-ep8-lora-fund-terms.yaml"            # path of the Halo config you trained with
-  command: "python3 fund_terms/training/sft/retrain.py --out \"${TRAIN_OUT:-/tmp/fund-terms-v2}\""
-  dataset: "https://huggingface.co/datasets/gambitech/whitecircle-halo-finance-2026/tree/4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b/fund-terms-review/sft-2026-12-06"           # where your FULL training dataset is, on HuggingFace
-  dataset_code: "fund_terms/dataset/casegen-pipeline"      # path of the code that generated it
-  generated_with: ["OpenAI via OpenRouter BYOK: openai/gpt-6-luna", "OpenAI via OpenRouter BYOK: openai/gpt-6.1-terra"]    # models that generated the data, each as "<service>: <model>"
-  eval_command: "cd fund_terms/eval && python3 -m fteval reproduce --name \"${LABEL:-sft-v2}\" --model \"${MODEL:-gambitech/ft-nemotron-sft-v2}\" --revision \"${REVISION:-c6cc4ff219bfa910c69b5f3478759f41f63679c9}\" --seeds \"${SEEDS:-0,1,2}\" --out \"${EVAL_OUT:-/tmp/ft-official-${SEEDS:-0,1,2}}\" ${VLLM_SERVER_URL:+--base-url \"$VLLM_SERVER_URL\"}"
-  eval_data: "https://huggingface.co/datasets/gambitech/whitecircle-halo-finance-2026/blob/4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b/fund-terms-review/sft-2026-12-06/test.jsonl"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  recipe: "fund_terms/training/rl/config/grpo_v6_b.yaml"
+  command: "python3 fund_terms/training/rl/retrain_b.py --out \"${TRAIN_OUT:-/tmp/ft-v6-b}\""
+  dataset: "https://huggingface.co/datasets/mlemes/ft-nemotron-v6-measured-rl/tree/eff861389f6d947e1daaf5e4b2600c94a8ecbf1d"
+  dataset_code: "fund_terms/training/rl/measured_screen.py"
+  generated_with: ["OpenAI via OpenRouter BYOK: openai/gpt-6-luna", "OpenAI via OpenRouter BYOK: openai/gpt-6.1-terra", "OpenRouter via Mistral: deepseek/deepseek-v4.1-flash-1017", "OpenRouter via Mistral: z-ai/glm-5.3-flash", "OpenRouter via Mistral: mistralai/mistral-large-4-0", "OpenRouter via Nebius: deepseek/deepseek-v4.1-flash-1017 (US rewrites)", "OpenRouter via Groq: openai/gpt-oss-120b (rewrite checks)", "Brev vLLM: mlemes/ft-nemotron-sft-v6@27560260780bf961b216a5d77dfd0e6d53f9961b", "White Circle Halo: frozen policy receipts"]
+  eval_command: "cd fund_terms/eval && python3 -m fteval reproduce --name \"${LABEL:-v6-b}\" --model \"${MODEL:-mlemes/ft-nemotron-rl-v6-b}\" --revision \"${REVISION:-5fe33dea4e156645770933c875bbdc390f5dbcfe}\" --dataset hf://datasets/gambitech/fund-terms-review-strict-oot-audited-300@0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl --finding-schema audited_v1 --cases all --seeds \"${SEEDS:-0,1,2}\" --concurrency 32 --out \"${EVAL_OUT:-/tmp/ft-oot-${SEEDS:-0,1,2}}\" ${VLLM_SERVER_URL:+--base-url \"$VLLM_SERVER_URL\"}"
+  eval_data: "https://huggingface.co/datasets/gambitech/fund-terms-review-strict-oot-audited-300/blob/0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl"
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -120,7 +120,7 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: "Modal ran Halo SFT and offline GRPO. OpenRouter routed case generation and review. Firecrawl checked filing tables and rule sources. Baseten hosted a judge calibration. White Circle scored V4 training answers and checked V6 policies. Both V6 calibrations failed. V2 used no RL reward."
+  used: "Modal ran V6 SFT and two GRPO runs on eight B200s ($79.30 including setup and $46.06 including transfers). White Circle flagged 157 of 768 selected answers, reducing 88 rewards. OpenRouter routed generation and screening of 1386 original filings. Firecrawl supplied source checks (307 Parse credits plus 13 for US retrieval). Baseten supplied a $0.0104 judge calibration only. NVIDIA Brev ran H100 inference. Hugging Face hosted artifacts. Lovable built one private results site with a four-case recorded demo."
   url: ""           # where to look at what you built, for example a demo
   video: ""
 
@@ -155,11 +155,11 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: ["fund_terms/results/eval-v1-v2-report-v2metrics.json", "fund_terms/results/eval-v2-vs-v5a-report.json", "fund_terms/results/v6-white-circle.json"]
+artifacts: ["fund_terms/results/strict-oot-v6.json", "fund_terms/results/validation-v6-rl.json", "fund_terms/results/rl-v6-runs.json", "fund_terms/results/sft-v6-2026-12-13.json"]
 agents: [{"name": "Codex", "model": "GPT-6"}, {"name": "Codex", "model": "GPT-6.2 Astra"}, {"name": "Gemini", "model": "Gemini 4 Neon High"}, {"name": "Claude", "model": "Sonnet 5.5"}, {"name": "DeepSeek", "model": "V4.1 Flash"}, {"name": "Codex", "model": "GPT-6.1 Terra"}]
-notes: "Public Halo images, digests resolved 2026-12-08: vllm-0.32.0 = public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db (scoring); blackwell-1.3.0 = sha256:828187917641e74394a435d907de31fb69a8d3d579dc8cf974fc009e16f4040c (SFT); hopper-1.3.0 = sha256:aaeab65bf047504335f83964f88e41575e0d7d4b7e3562392b68f297701425c5 (RL plan). V1 base revision a9904d24bcc1d289a1950fa9d2b978c47cf903b9. The scoring images, funding estimates and paired results are documented in fund_terms/eval/README.md. The V2 SFT stages used $198.17 in metered Modal resources. Brev allocation estimates were $28.40 for base and $5.85 for V2. Team lead @mlemes. Rules acknowledged by @mlemes on 2026-12-07 and @yankaled on 2026-12-08. Training requires competition compute and access to the pinned inputs."           # free form: anything else the judges should know
-limitations: "Private review. Training and evaluation still need public inputs and a clean GPU rerun. No expert or general retention result. Historical test results informed subsequent experiments. V3 and V4 have partial BR evaluation only. V5-B was not trained. The V6 audit stopped before RL training. On 192 training prompts only 3 Brazilian and 0 US prompts met the comparison criterion. Agent logs are withheld pending privacy review."
+notes: "Private draft. Both RL arms used the same 768 answers. SFT scored 16.19% and A 21.06% on per-case strict F1. B made 93 more false approvals than SFT. See fund_terms/REPRODUCE.md for pins, data generation, commands, results and limitations."
+limitations: "Research only. The independent task score improved partly through empty answers on clean cases. Neither RL accuracy gain over SFT reached 5% significance. Training contrasts were selected, and some sources appeared in earlier experiments. No blinded question-quality or general retention result. Public access and clean GPU rerun pending."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {model: "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", brev_inference_usd: "V1 27.59 / V2 3.86 estimated", brev_allocation_usd: "V1 28.40 / V2 5.85 estimated", modal_sft_usd: "198.17 metered", output_caps: "V1 753 / V2 1 of 4449 per model", rl_pilot: "8 training prompts / 32 frozen V2 responses / all zero task reward / RL on hold", brev_rl_pilot_usd: "5.73 estimated with storage allowance across two allocations"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {"model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "sft": "https://huggingface.co/mlemes/ft-nemotron-sft-v6/tree/27560260780bf961b216a5d77dfd0e6d53f9961b", "sft_data": "https://huggingface.co/datasets/gambitech/fund-terms-review-sft-audited-3486/tree/73f53b42554826c7451a8137bd59b792b331b747", "generation": "465395d295ea2088cb12", "audited_code": "fund_terms/dataset/audited", "original_code": "fund_terms/dataset/casegen-pipeline", "arm_a": "https://huggingface.co/mlemes/ft-nemotron-rl-v6-a/tree/31ab574ce1da223181bf1359fd5236cde29191cd"}

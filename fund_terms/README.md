@@ -1,6 +1,16 @@
 # Fund Terms Review
 
-V2 remains the submission candidate. The [frozen answers](results/rl-v6-signal.md) rule out the planned full comparison. Even if the policy could flag any answer, Brazil could supply at most 12 of the required 16 comparisons. Neither V6 RL arm ran. [Live calibration](results/v6-white-circle.md) failed twice. The revised policies changed normalized advantages on four of 192 prompts. Only three Brazilian and zero US prompts qualified for comparison.
+**Current entry · V6 RL B**
+
+Fund counsel and compliance staff check whether a draft needs an edit, a missing fact or no action. The model proposes a decision for human review. It must never clear filings on its own.
+
+[Reproduce V6 RL B](REPRODUCE.md) · [Measured training groups](results/measured-v6.md) · [Validation](results/validation-v6-rl.md) · [Strict test](results/strict-oot-v6.md)
+
+The final run used audited SFT step 29 and 96 groups of eight frozen responses. Only B used the White Circle penalty. Against SFT, B got 26 more verdicts right across 900 decisions but cleared 93 more cases that needed action.
+
+## Earlier experiments and supporting instructions
+
+V2 was the earlier candidate. The [frozen answers](results/rl-v6-signal.md) rule out the planned full comparison. Even if the policy could flag any answer, Brazil could supply at most 12 of the required 16 comparisons. Neither arm ran with that early pool. [Live calibration](results/v6-white-circle.md) failed twice. The revised policies changed normalized advantages on four of 192 prompts. Only three Brazilian and zero US prompts qualified for comparison.
 
 Our Halo Competition entry (`ft-nemotron`) tests whether post-training helps Nemotron 3.5 Lightning 30B review Brazilian and U.S. investment fund filings against the rules in force on the review date. The model returns a verdict with evidence, proposed edits, or questions about missing facts.
 

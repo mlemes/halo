@@ -1,5 +1,11 @@
 # RL stage: offline GRPO, two matched arms
 
+[Reproduce V6 RL B](../../REPRODUCE.md) · [Measured training groups](../../results/measured-v6.md) · [Validation](../../results/validation-v6-rl.md) · [Strict test](../../results/strict-oot-v6.md)
+
+The final run used audited SFT step 29 and 96 groups of eight frozen responses. Only B used the White Circle penalty. Against SFT, B got 26 more verdicts right across 900 decisions but cleared 93 more cases that needed action.
+
+## Earlier experiments and supporting instructions
+
 [Targeted 96 × 8 release](../../results/targeted-v6.md) · The two training files are identical. Keep V6 RL on hold.
 
 See the [visible evidence diagnostic](../../results/visible-v6.md) for the separate blocks 5–8 experiment and its stop decision.

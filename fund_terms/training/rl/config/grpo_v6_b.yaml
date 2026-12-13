@@ -1,0 +1,58 @@
+# Effective V6 configuration. retrain_b.py resolves model, data and run paths for each invocation.
+model_name_or_path: /tmp/ft-v6-b/sft
+moe_balancing: none
+expert_parallel_size: 8
+ep_buffer_backend: legacy
+fp32_grad_reduce: true
+dataset:
+- /tmp/ft-v6-b/data/arm_b.jsonl
+test_size: null
+loss_type: grpo
+advantage_method: z_norm
+initial_min_log_prob: -1.0
+min_log_prob: -1.0
+drop_degenerate_groups: false
+use_chunked_grpo_logprobs: true
+kl_beta: 0.04
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 1.0
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-05
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 0
+seed: 42
+max_prompt_length: 92160
+max_completion_length: 6144
+output_dir: /tmp/ft-v6-b/runs/audited-b
+run_name: grpo-arm-b
+save_steps: 12
+eval_strategy: 'no'
+save_total_limit: 2
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+generate_eval_examples: false
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: false
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+- in_proj
+- out_proj
+- up_proj
+- down_proj
+merge_expert_lora_on_save: true
+pad_token: <unk>
+logging_nan_inf_filter: false

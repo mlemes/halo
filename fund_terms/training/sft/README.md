@@ -1,5 +1,11 @@
 # Fund Terms Review: SFT stage
 
+[Reproduce V6 RL B](../../REPRODUCE.md) · [Measured training groups](../../results/measured-v6.md) · [Validation](../../results/validation-v6-rl.md) · [Strict test](../../results/strict-oot-v6.md)
+
+The final run used audited SFT step 29 and 96 groups of eight frozen responses. Only B used the White Circle penalty. Against SFT, B got 26 more verdicts right across 900 decisions but cleared 93 more cases that needed action.
+
+## Earlier experiments and supporting instructions
+
 Halo LoRA SFT of `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` (revision `a9904d24bcc1d289a1950fa9d2b978c47cf903b9`) on the `fund-terms-sft` train split, on one Modal node of 8×B200 with the `public.ecr.aws/whitecircle/halo:blackwell-1.3.0` image (8×H200 ran out of memory at the case length; see the run below). Code here is separable and licensed Apache-2.0 (`../../LICENSE`); the config is a Halo recipe adaptation.
 
 | File | Purpose |
