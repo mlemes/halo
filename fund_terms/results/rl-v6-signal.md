@@ -19,7 +19,7 @@ We sampled four answers per training prompt. Arm A scores the task. Arm B can su
 | Pilot subset, Brazil | 24 | 7 | ≤3 | ≤2 |
 | Pilot subset, US | 24 | 10 | ≤9 | ≤2 |
 
-Only 26 of 512 answers on cases requiring action earned a positive task score. For Brazilian cases with missing information, 37 of 128 answers had the right verdict but none earned credit. A penalty cannot separate answers already at zero. The [counts](signal-v6.json) measure opportunity only. We made no live policy judgments, trained neither RL arm and draw no conclusion about White Circle effectiveness.
+Only 26 of 512 answers on cases requiring action earned a positive task score. For Brazilian cases with missing information, 37 of 128 answers had the right verdict but none earned credit. A penalty cannot separate answers already at zero. The [counts](signal-v6.json) measure opportunity only. The original bound used no live judgments. [Subsequent live checks](v6-white-circle.md) measured three qualifying Brazilian prompts and none in the US. Neither RL arm ran.
 
 Block 3 has the longest prompt and combined example. Its longest completion was 909 tokens, below the 1,665 in block 2. A pilot on block 3 alone would leave that completion length untested. The projected $22 for the pair of pilots and $49 for both full runs also exceed the [$60.77 SFT training cap](sft-v6-2026-12-13.json) together.
 

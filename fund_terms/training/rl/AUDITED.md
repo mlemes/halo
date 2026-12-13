@@ -1,5 +1,7 @@
 # Audited RL dataset
 
+**December 13 update.** [Live calibration](../../results/v6-white-circle.md) failed twice. The revised policies changed normalized advantages on four of 192 prompts. Only three Brazilian and zero US prompts qualified for comparison. The approved GPU estimate is $71 for both pilots and both full runs. No V6 RL GPU time was used.
+
 The [frozen answers](../../results/rl-v6-signal.md) rule out the planned full comparison. Even if the policy could flag any answer, Brazil could supply at most 12 of the required 16 comparisons. Neither V6 RL arm ran.
 
 Run from `fund_terms/training/rl` in the Halo 1.3.0 environment. Use the December 13 audited `train.jsonl` and the pinned `config/audited-pool.csv`. Each command takes the same prefix of one to eight 48-case blocks. Export writes the ordered case IDs and one exact user message per case.

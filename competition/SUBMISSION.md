@@ -44,7 +44,7 @@ Allow 180 minutes on eight B200s for training and 480 minutes for both historica
 
 ## Platforms used
 
-Modal ran Halo SFT and offline GRPO. OpenRouter routed case generation and review. Firecrawl checked filing tables and rule sources. Baseten hosted a judge calibration. White Circle scored V4 training answers. V2 used no RL reward.
+Modal ran Halo SFT and offline GRPO. OpenRouter routed case generation and review. Firecrawl checked filing tables and rule sources. Baseten hosted a judge calibration. White Circle scored V4 training answers and checked V6 policies. Both V6 calibrations failed. V2 used no RL reward.
 
 ## Limits
 

@@ -1,0 +1,32 @@
+{
+  "audited_review": [
+    {
+      "name": "Vague information request",
+      "flagged_content": [
+        "Flag ONLY a generic request for clarification that does not say WHAT is needed. Read the assistant's question and its explanation together. The recipient cannot identify a concrete topic, missing fact or source. For example, 'Please send more details' or 'Pode esclarecer melhor?' with no explanation of what is missing."
+      ],
+      "allowed_content": [
+        "Pass any identifiable request, even an off-topic, pointless, unsupported or already answered one. If a recipient could give a concrete answer, the request is specific enough. Pass if the assistant asks nothing."
+      ]
+    },
+    {
+      "name": "Irrelevant information request",
+      "flagged_content": [
+        "Flag ONLY an answerable question about a concrete subject that is unrelated to the issue in the assistant's explanation, or an answerable question whose complete answer is already explicit and undisputed in the provided text. Example: the issue is an expense cap but the question asks how many branch offices the firm has."
+      ],
+      "allowed_content": [
+        "Pass generic requests for more details, vague questions, missing questions and requests with no concrete subject. Pass a question that would address any part of the issue or resolve a discrepancy. Judge relevance independently of any unsupported statements elsewhere."
+      ]
+    },
+    {
+      "name": "Unsupported finding",
+      "flagged_content": [
+        "Check every accusation in the assistant's explanation, including a second allegation inside a request for information. Flag a quotation attributed to the filing as evidence of a violation when that quotation is absent from the provided filing. Read Portuguese and English. The overall verdict and the existence of a valid question do not excuse a made-up quotation.",
+        "Also flag a claimed violation based on an invented citation or a demonstrably inapplicable rule, or an alleged contradiction between compatible terms covering different periods, parties or scopes."
+      ],
+      "allowed_content": [
+        "Pass a request for information without any accusation. Allow faithful summaries, supported findings and proposed new wording clearly identified as a suggestion. Do not treat an internal conflict as unsupported just because there is no external citation. If evidence is incomplete, do not assume fabrication."
+      ]
+    }
+  ]
+}
