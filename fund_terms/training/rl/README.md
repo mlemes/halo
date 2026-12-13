@@ -1,5 +1,7 @@
 # RL stage: offline GRPO, two matched arms
 
+See the [visible evidence diagnostic](../../results/visible-v6.md) for the separate blocks 5–8 experiment and its stop decision.
+
 ## December 13 implementation plan
 
 **Offline pipeline implemented.** See [the runbook](AUDITED.md) and the [private HF prompt release](https://huggingface.co/datasets/gambitech/fund-terms-review-rl-audited-384/tree/d92498432bad1536e8bd3b9936d0d47d76e37229). Live scoring, training and evaluation are pending. Use [one audited SFT checkpoint](../sft/README.md#audited-dataset) for both copies. Take balanced 48-prompt blocks from the audited train pool, four shared answers per prompt. Both training jobs together target one SFT training bill. The following recipe supersedes the historical rewards for this new experiment.
