@@ -1,0 +1,263 @@
+{
+  "code": "80e89c47cf20ce5d3263e8e36355b6187789f8b3",
+  "modal_app": "ap-Gr8Enk5XS2jgpeBn6XtlnK",
+  "hardware": "8 x NVIDIA B200",
+  "halo": "1.3.0",
+  "tag": "v6-measured-465395d2",
+  "seed": 42,
+  "generation": "465395d295ea2088cb12",
+  "sft_export_sha256": "72d07e7e632d6417d57f4734e4999291b133b0c82cd32e3b04f41a9b2a61715e",
+  "arms": {
+    "a": {
+      "model": "mlemes/ft-nemotron-rl-v6-a",
+      "revision": "31ab574ce1da223181bf1359fd5236cde29191cd",
+      "export_sha256": "27fcc3e48934ed0bc10c3c9d3e98a4a11989deaa3871817303cf0f17a9bbcd10",
+      "preflight": {
+        "train_groups": 96,
+        "held_out_groups": 0,
+        "rows": 768,
+        "rows_used": 768,
+        "rows_lost": 0,
+        "max_groups_removable": 0,
+        "min_unequal_groups_trained": 94,
+        "drop_degenerate_groups": false
+      },
+      "checkpoint": {
+        "checkpoint": "/vol/rl/runs/grpo-arm-a-v6-measured-465395d2/attempt-20261213T194633-d18c98/out/checkpoint-12",
+        "checked": 6243,
+        "changed": 5958,
+        "unchanged": 285,
+        "missing": [],
+        "shape_mismatch": [],
+        "nonfinite": [],
+        "extra": 0
+      },
+      "metrics": {
+        "train_runtime": "786",
+        "train_samples_per_second": "0.977",
+        "train_steps_per_second": "0.015",
+        "train_loss": "0.002692",
+        "min_log_prob_restriction": "-1",
+        "parallelism/dp_size": 8,
+        "parallelism/ep_size": 8,
+        "parallelism/num_ep_groups": 1,
+        "num_unmasked_output_tokens_seen": 193483,
+        "epoch": "1"
+      },
+      "steps": [
+        {
+          "loss": "-0.06958",
+          "grad_norm": "0.03418",
+          "learning_rate": "1e-05",
+          "num_unmasked_output_tokens_seen": 14617
+        },
+        {
+          "loss": "-0.01623",
+          "grad_norm": "0.03084",
+          "learning_rate": "9.83e-06",
+          "num_unmasked_output_tokens_seen": 30922
+        },
+        {
+          "loss": "0.1155",
+          "grad_norm": "0.03176",
+          "learning_rate": "9.33e-06",
+          "num_unmasked_output_tokens_seen": 48940
+        },
+        {
+          "loss": "0.009844",
+          "grad_norm": "0.0355",
+          "learning_rate": "8.536e-06",
+          "num_unmasked_output_tokens_seen": 64123
+        },
+        {
+          "loss": "0.0881",
+          "grad_norm": "0.03148",
+          "learning_rate": "7.5e-06",
+          "num_unmasked_output_tokens_seen": 81386
+        },
+        {
+          "loss": "0.1286",
+          "grad_norm": "0.03394",
+          "learning_rate": "6.294e-06",
+          "num_unmasked_output_tokens_seen": 100618
+        },
+        {
+          "loss": "0.2208",
+          "grad_norm": "0.0312",
+          "learning_rate": "5e-06",
+          "num_unmasked_output_tokens_seen": 115897
+        },
+        {
+          "loss": "0.02468",
+          "grad_norm": "0.03771",
+          "learning_rate": "3.706e-06",
+          "num_unmasked_output_tokens_seen": 130285
+        },
+        {
+          "loss": "-0.218",
+          "grad_norm": "0.06726",
+          "learning_rate": "2.5e-06",
+          "num_unmasked_output_tokens_seen": 147037
+        },
+        {
+          "loss": "-0.1327",
+          "grad_norm": "0.0374",
+          "learning_rate": "1.464e-06",
+          "num_unmasked_output_tokens_seen": 163925
+        },
+        {
+          "loss": "-0.0585",
+          "grad_norm": "0.0312",
+          "learning_rate": "6.699e-07",
+          "num_unmasked_output_tokens_seen": 178806
+        },
+        {
+          "loss": "-0.06016",
+          "grad_norm": "0.03774",
+          "learning_rate": "1.704e-07",
+          "num_unmasked_output_tokens_seen": 193483
+        }
+      ],
+      "upload_app": "ap-e1fbFdbxjTFVqrtxVoMfxf",
+      "call": "fc-01M9REFBFB0RQW6BNRSVH0Y18K",
+      "queue_seconds": 624,
+      "gpu_function_seconds": 1234
+    },
+    "b": {
+      "model": "mlemes/ft-nemotron-rl-v6-b",
+      "revision": "5fe33dea4e156645770933c875bbdc390f5dbcfe",
+      "export_sha256": "d6726d49ef8579ad3edbf214745d8a5429f68d41b42da4ff775c21aae6f628ca",
+      "preflight": {
+        "train_groups": 96,
+        "held_out_groups": 0,
+        "rows": 768,
+        "rows_used": 768,
+        "rows_lost": 0,
+        "max_groups_removable": 0,
+        "min_unequal_groups_trained": 89,
+        "drop_degenerate_groups": false
+      },
+      "checkpoint": {
+        "checkpoint": "/vol/rl/runs/grpo-arm-b-v6-measured-465395d2/attempt-20261213T202324-3592eb/out/checkpoint-12",
+        "checked": 6243,
+        "changed": 5958,
+        "unchanged": 285,
+        "missing": [],
+        "shape_mismatch": [],
+        "nonfinite": [],
+        "extra": 0
+      },
+      "metrics": {
+        "train_runtime": "811.6",
+        "train_samples_per_second": "0.946",
+        "train_steps_per_second": "0.015",
+        "train_loss": "-0.0001371",
+        "min_log_prob_restriction": "-1",
+        "parallelism/dp_size": 8,
+        "parallelism/ep_size": 8,
+        "parallelism/num_ep_groups": 1,
+        "num_unmasked_output_tokens_seen": 193483,
+        "epoch": "1"
+      },
+      "steps": [
+        {
+          "loss": "-0.1191",
+          "grad_norm": "0.03417",
+          "learning_rate": "1e-05",
+          "num_unmasked_output_tokens_seen": 14617
+        },
+        {
+          "loss": "0.02603",
+          "grad_norm": "0.032",
+          "learning_rate": "9.83e-06",
+          "num_unmasked_output_tokens_seen": 30922
+        },
+        {
+          "loss": "0.1219",
+          "grad_norm": "0.03042",
+          "learning_rate": "9.33e-06",
+          "num_unmasked_output_tokens_seen": 48940
+        },
+        {
+          "loss": "0.03572",
+          "grad_norm": "0.03151",
+          "learning_rate": "8.536e-06",
+          "num_unmasked_output_tokens_seen": 64123
+        },
+        {
+          "loss": "0.09682",
+          "grad_norm": "0.02906",
+          "learning_rate": "7.5e-06",
+          "num_unmasked_output_tokens_seen": 81386
+        },
+        {
+          "loss": "0.03991",
+          "grad_norm": "0.03094",
+          "learning_rate": "6.294e-06",
+          "num_unmasked_output_tokens_seen": 100618
+        },
+        {
+          "loss": "0.1724",
+          "grad_norm": "0.02601",
+          "learning_rate": "5e-06",
+          "num_unmasked_output_tokens_seen": 115897
+        },
+        {
+          "loss": "0.03799",
+          "grad_norm": "0.03347",
+          "learning_rate": "3.706e-06",
+          "num_unmasked_output_tokens_seen": 130285
+        },
+        {
+          "loss": "-0.1032",
+          "grad_norm": "0.06922",
+          "learning_rate": "2.5e-06",
+          "num_unmasked_output_tokens_seen": 147037
+        },
+        {
+          "loss": "-0.09757",
+          "grad_norm": "0.04082",
+          "learning_rate": "1.464e-06",
+          "num_unmasked_output_tokens_seen": 163925
+        },
+        {
+          "loss": "-0.1368",
+          "grad_norm": "0.0351",
+          "learning_rate": "6.699e-07",
+          "num_unmasked_output_tokens_seen": 178806
+        },
+        {
+          "loss": "-0.07577",
+          "grad_norm": "0.03536",
+          "learning_rate": "1.704e-07",
+          "num_unmasked_output_tokens_seen": 193483
+        }
+      ],
+      "upload_app": "ap-AkYdv0l690aud6GJwedafS",
+      "call": "fc-01M9RGH9Y89NJEK71SQXMTV6ND",
+      "queue_seconds": 677,
+      "gpu_function_seconds": 1011
+    }
+  },
+  "metered_usd": {
+    "training": {
+      "Memory": 0.218981,
+      "CPU": 0.216891,
+      "B200": 40.818504,
+      "Network Egress": 1e-06
+    },
+    "copy_b": {
+      "Memory": 0.010614,
+      "CPU": 0.031378,
+      "Network Egress": 2.366516
+    },
+    "copy_a": {
+      "Memory": 0.00777,
+      "CPU": 0.02299,
+      "Network Egress": 2.366278
+    }
+  },
+  "billing_snapshot_utc": "2026-12-13T20:53:53+00:00",
+  "billing_scope": "Modal app charges before credits and allowances",
+  "elapsed_to_checkpoint_verification_seconds": 4217
+}

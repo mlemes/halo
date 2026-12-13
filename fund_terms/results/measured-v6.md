@@ -2,7 +2,7 @@
 
 [Private paired dataset](https://huggingface.co/datasets/mlemes/ft-nemotron-v6-measured-rl/tree/eff861389f6d947e1daaf5e4b2600c94a8ecbf1d) · Generation `465395d295ea2088cb12` · [Launch pin](../training/rl/config/targeted_release.json)
 
-White Circle changed the relative advantage of distinct answers with the correct verdict on **45 of 96 training cases** (46.9%). Brazil had 26 and the US had 19. Both passed the minimum of 16. RL awaits review.
+White Circle changed the relative advantage of distinct answers with the correct verdict on **45 of 96 training cases** (46.9%). Brazil had 26 and the US had 19. Both passed the minimum of 16. [Both training runs completed](rl-v6-runs.md).
 
 | Training cases | Brazil | US | Total |
 |---|---:|---:|---:|
@@ -17,7 +17,7 @@ Each country has 16 approvals, 16 cases with missing information and 16 with def
 
 These counts describe a deliberately selected training sample. Model quality still needs an independent evaluation.
 
-We verified 5,816 distinct White Circle packets across the screen. The final groups use 930 packets. The new generation job used one Brev H100 PCIe for 40 minutes and 29 seconds from request through release. At $3.96 per hour that is an estimated $2.67. The estimate includes the interrupted collection and recovery. Brev showed a $3.30 balance decrease from $15.55 to $12.25 across the window. That change may include earlier usage. No pilot or optimizer step ran.
+We verified 5,816 distinct White Circle packets across the screen. The final groups use 930 packets. The new generation job used one Brev H100 PCIe for 40 minutes and 29 seconds from request through release. At $3.96 per hour that is an estimated $2.67. The estimate includes the interrupted collection and recovery. Brev showed a $3.30 balance decrease from $15.55 to $12.25 across the window. That change may include earlier usage. This screening job ran no optimizer steps.
 
 ## How we selected the training cases
 
