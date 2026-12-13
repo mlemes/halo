@@ -209,3 +209,23 @@ python3 -m pytest -q tests tests_acceptance
 `tests_acceptance/` holds the black-box acceptance suite. A separate test-writer model wrote it from SPEC.md before the implementation existed. It needs the local fixtures. `tests/test_review_metrics.py` covers the breakdown, the majority-class baseline, the primary metric and both bootstrap units, and builds its own rows from the real schemas so it needs no fixtures.
 
 An earlier harness benchmark used mock answers (1,570 cases × 3 seeds × 2 models, no network): `run` took 105 s at 1.9 GB peak memory, and `report` took 1.9 s. Answers equal to gold score 1.0 on every metric.
+
+## V6 validation on December 13
+
+The supervised model correctly classified 113 of 300 validation cases. It incorrectly cleared 25 of 100 rejections and 22 of 100 cases with missing information. Only 35 of 100 clean cases were approved. There were two unparseable responses and no length cutoffs. This is a one-seed diagnostic. The V2 test used different labels, cases and class frequencies. Do not compare their percentages as a paired experiment.
+
+| Validation set | Correct verdicts | Macro-F1 | Strict finding micro-F1 | False approvals |
+|---|---:|---:|---:|---:|
+| Brazil | 54/150 | 35.06% | 8.33% | 22/100 |
+| United States | 59/150 | 39.49% | 12.71% | 25/100 |
+| Both | 113/300 | 37.48% | 10.47% | 47/200 |
+
+[Evaluation record](../results/validation-v6-sft.json) with input, output and config hashes. Private Halo commit `949742f7641d3b9d72683cf645081bfeb2d6f556`. Halo 1.3.0, the Halo vLLM 0.32.0 image, one Brev H100 PCIe 80 GB, 262,144 tokens, thinking disabled. Serve the [selected checkpoint](https://huggingface.co/mlemes/ft-nemotron-sft-v6/tree/27560260780bf961b216a5d77dfd0e6d53f9961b) using the standard vLLM flags in `fteval/reproduce.py` and the served name `v6-sft`. Run from the private checkout's `fund_terms/eval` directory with the server forwarded to the address below. The original run used a local copy of the pinned validation file. Sampling can vary across serving batches even with the same seed.
+
+```bash
+python3 -m fteval reproduce --name v6-sft --model mlemes/ft-nemotron-sft-v6 \
+  --revision 27560260780bf961b216a5d77dfd0e6d53f9961b --served-model v6-sft \
+  --base-url http://127.0.0.1:18779/v1 --finding-schema audited_v1 \
+  --dataset hf://datasets/gambitech/fund-terms-review-sft-audited-3486@73f53b42554826c7451a8137bd59b792b331b747/validation.jsonl \
+  --seeds 0 --cases all --concurrency 32 --out runs/validation-v6-sft
+```

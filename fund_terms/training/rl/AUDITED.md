@@ -1,5 +1,7 @@
 # Audited RL dataset
 
+The [frozen answers](../../results/rl-v6-signal.md) rule out the planned full comparison. Even if the policy could flag any answer, Brazil could supply at most 12 of the required 16 comparisons. Neither V6 RL arm ran.
+
 Run from `fund_terms/training/rl` in the Halo 1.3.0 environment. Use the December 13 audited `train.jsonl` and the pinned `config/audited-pool.csv`. Each command takes the same prefix of one to eight 48-case blocks. Export writes the ordered case IDs and one exact user message per case.
 
 ```bash

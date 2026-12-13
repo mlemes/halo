@@ -39,6 +39,8 @@ Brev inference cost an estimated $27.59 for V1 and $3.86 for V2. Full allocation
 
 V3 and V4 often returned empty approvals. We stopped their evaluation after 891 Brazilian responses per model. [V5-A](../fund_terms/results/eval-v2-vs-v5a-report.json) made 108 false approvals. V5-B never ran. The historical test set informed follow-up designs, so it cannot independently confirm them. Expert review and general capability checks remain open. We have not included raw coding sessions pending a privacy review.
 
+A separate V6 supervised model got 113 of 300 verdicts right on audited validation at one seed. It approved 47 of 200 cases that needed action. The labels and splits changed, so this cannot rank V6 against V2. We then generated 768 training answers for 192 prompts. Even allowing every possible policy flag, only 12 Brazilian prompts could meet our minimum change in training signal. We required 16 per country and stopped before RL training. The out-of-time test stayed sealed. [Validation and replay](../fund_terms/results/rl-v6-signal.md)
+
 ## Acknowledgment
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->

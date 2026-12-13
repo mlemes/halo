@@ -1,5 +1,7 @@
 # Fund Terms Review
 
+V2 remains the submission candidate. The [frozen answers](results/rl-v6-signal.md) rule out the planned full comparison. Even if the policy could flag any answer, Brazil could supply at most 12 of the required 16 comparisons. Neither V6 RL arm ran.
+
 Our Halo Competition entry (`ft-nemotron`) tests whether post-training helps Nemotron 3.5 Lightning 30B review Brazilian and U.S. investment fund filings against the rules in force on the review date. The model returns a verdict with evidence, proposed edits, or questions about missing facts.
 
 1. **Supervised fine-tuning.** Build [labeled cases](dataset/TRAINING_DATASET.md), [replay the audited release](dataset/audited/README.md) from fund filings and [fine-tune the base model in Halo](training/sft/README.md) to produce structured, evidence-backed reviews.

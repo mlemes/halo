@@ -1,0 +1,138 @@
+{
+  "all": {
+    "BR/approvable": {
+      "actions": 0,
+      "correct": 30,
+      "correct_pairs": 8,
+      "groups": 32,
+      "permissive_upper": 8,
+      "positive": 30,
+      "useful_upper": 0,
+      "valid": 115,
+      "variable": 20
+    },
+    "BR/insufficient_information": {
+      "actions": 0,
+      "correct": 37,
+      "correct_pairs": 12,
+      "groups": 32,
+      "permissive_upper": 0,
+      "positive": 0,
+      "useful_upper": 0,
+      "valid": 120,
+      "variable": 0
+    },
+    "BR/not_approvable": {
+      "actions": 0,
+      "correct": 73,
+      "correct_pairs": 25,
+      "groups": 32,
+      "permissive_upper": 4,
+      "positive": 5,
+      "useful_upper": 4,
+      "valid": 117,
+      "variable": 5
+    },
+    "US/approvable": {
+      "actions": 0,
+      "correct": 45,
+      "correct_pairs": 14,
+      "groups": 32,
+      "permissive_upper": 14,
+      "positive": 45,
+      "useful_upper": 0,
+      "valid": 121,
+      "variable": 25
+    },
+    "US/insufficient_information": {
+      "actions": 0,
+      "correct": 31,
+      "correct_pairs": 7,
+      "groups": 32,
+      "permissive_upper": 1,
+      "positive": 5,
+      "useful_upper": 1,
+      "valid": 119,
+      "variable": 4
+    },
+    "US/not_approvable": {
+      "actions": 15,
+      "correct": 66,
+      "correct_pairs": 21,
+      "groups": 32,
+      "permissive_upper": 5,
+      "positive": 16,
+      "useful_upper": 5,
+      "valid": 117,
+      "variable": 8
+    }
+  },
+  "pilot": {
+    "BR/approvable": {
+      "actions": 0,
+      "correct": 6,
+      "correct_pairs": 1,
+      "groups": 8,
+      "permissive_upper": 1,
+      "positive": 6,
+      "useful_upper": 0,
+      "valid": 30,
+      "variable": 5
+    },
+    "BR/insufficient_information": {
+      "actions": 0,
+      "correct": 6,
+      "correct_pairs": 3,
+      "groups": 8,
+      "permissive_upper": 0,
+      "positive": 0,
+      "useful_upper": 0,
+      "valid": 30,
+      "variable": 0
+    },
+    "BR/not_approvable": {
+      "actions": 0,
+      "correct": 24,
+      "correct_pairs": 8,
+      "groups": 8,
+      "permissive_upper": 2,
+      "positive": 2,
+      "useful_upper": 2,
+      "valid": 31,
+      "variable": 2
+    },
+    "US/approvable": {
+      "actions": 0,
+      "correct": 16,
+      "correct_pairs": 7,
+      "groups": 8,
+      "permissive_upper": 7,
+      "positive": 16,
+      "useful_upper": 0,
+      "valid": 30,
+      "variable": 7
+    },
+    "US/insufficient_information": {
+      "actions": 0,
+      "correct": 6,
+      "correct_pairs": 1,
+      "groups": 8,
+      "permissive_upper": 0,
+      "positive": 1,
+      "useful_upper": 0,
+      "valid": 29,
+      "variable": 1
+    },
+    "US/not_approvable": {
+      "actions": 4,
+      "correct": 15,
+      "correct_pairs": 5,
+      "groups": 8,
+      "permissive_upper": 2,
+      "positive": 5,
+      "useful_upper": 2,
+      "valid": 29,
+      "variable": 2
+    }
+  }
+}
