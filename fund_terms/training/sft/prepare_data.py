@@ -1,9 +1,9 @@
-"""Prepare the Fund Terms Review SFT split for Halo: verify the download, measure every case, drop what does not fit.
+"""Verify and size the Fund Terms Review SFT splits for Halo.
 
 The cases are whole fund documents plus their rules text, so a case runs from a few thousand to about 66k tokens and
 `max_length` decides which ones train. This module measures each case with the training tokenizer's own chat template,
-writes the report, and writes the rows that fit into a new directory. Nothing is truncated and `test.jsonl` is never
-read: the test split is the evaluation's, not the trainer's.
+writes the report, and writes the rows that fit into a new directory. The audited release requires every row to fit
+and preserves both input files byte for byte. Preparation never reads `test.jsonl`.
 
     python3 prepare_data.py --source hf --out /data/sft_prepared --max-length 16384
     python3 prepare_data.py --source /data/sft_prepared-jsonl --out /data/sft_kept --max-length 16384
@@ -26,6 +26,11 @@ import json
 import os
 import pathlib
 import shutil
+
+if __package__:
+    from . import audited
+else:
+    import audited
 
 # The published dataset and the revision the SFT stage reads (`fund_terms/dataset/TRAINING_DATASET.md`).
 HF_DATASET = "gambitech/whitecircle-halo-finance-2026"
@@ -60,12 +65,12 @@ def _sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
-def verify_sha256sums(directory, only=None, required: bool = False) -> list[str]:
+def verify_sha256sums(directory, only=None, required: bool = False, pinned=None) -> list[str]:
     """Check every entry of `<directory>/SHA256SUMS` (lines of `<sha256>  <relative name>`) and return their names.
 
     An empty list when the directory ships no SHA256SUMS, unless `required` is set: a Hub download without it is a
     download that cannot be verified, so it raises instead of passing silently. A mismatch or a listed file that is
-    missing raises a ValueError naming the file: a torn download must stop here, not at the first case.
+    missing raises a ValueError naming the file. With `pinned` each checked entry must also match its release digest.
     """
     directory = pathlib.Path(directory)
     sums = directory / "SHA256SUMS"
@@ -83,6 +88,8 @@ def verify_sha256sums(directory, only=None, required: bool = False) -> list[str]
         expected, name = parts[0].lower(), parts[1].lstrip("*")
         if only is not None and name not in only:
             continue  # e.g. the sealed test split: listed, deliberately not downloaded
+        if pinned is not None and expected != pinned[name]:
+            raise ValueError(f"{sums}: {name} does not list the pinned audited SHA-256 {pinned[name]}")
         target = directory / name
         if not target.is_file():
             raise ValueError(f"{sums}: {name} is listed but missing from {directory}")
@@ -174,32 +181,35 @@ def length_report(rows_with_len) -> dict:
 
 
 def is_hub_source(source) -> bool:
-    """`hf` selects the pinned Hub dataset; every other value names a local directory."""
-    return str(source) == "hf"
+    """The two reserved source names select Hub snapshots."""
+    return str(source) in ("hf", "audited")
 
 
 def resolve_source(source, revision=None) -> pathlib.Path:
-    """`hf` downloads the pinned SFT folder, any other value must be an existing local directory.
+    """Download the selected SFT files from the Hub or return an existing local directory.
 
     The literal is dispatched first, so a local directory named `hf` neither shadows the Hub selector nor turns a
     typo into a silent Hub download: a missing path raises FileNotFoundError.
     """
     if is_hub_source(source):
+        is_audited = str(source) == "audited"
+        if is_audited and revision not in (None, audited.DATASET_REVISION):
+            raise ValueError(f"audited SFT requires dataset revision {audited.DATASET_REVISION}")
         # Imported here: the local path and `--help` need no Hub client.
-        from huggingface_hub import snapshot_download
+        from huggingface_hub import snapshot_download  # noqa: PLC0415
 
+        subdir = pathlib.PurePosixPath() if is_audited else pathlib.PurePosixPath(HF_SUBDIR)
         root = snapshot_download(
-            repo_id=HF_DATASET,
+            repo_id=audited.DATASET_REPO if is_audited else HF_DATASET,
             repo_type="dataset",
-            revision=revision or HF_REVISION,
-            allow_patterns=[f"{HF_SUBDIR}/{name}" for name in HF_FILES],
+            revision=audited.DATASET_REVISION if is_audited else revision or HF_REVISION,
+            allow_patterns=[str(subdir / name) for name in HF_FILES],
         )
-        return pathlib.Path(root) / HF_SUBDIR
+        return pathlib.Path(root) / subdir
     path = pathlib.Path(source)
     if not path.is_dir():
         raise FileNotFoundError(
-            f"{path} is not a directory: pass one holding train.jsonl and validation.jsonl, or 'hf' for the pinned "
-            "Hub dataset"
+            f"{path} is not a directory: pass one holding train.jsonl and validation.jsonl, or use 'hf' or 'audited'"
         )
     return path
 
@@ -255,7 +265,7 @@ def _count_by_country(rows: list[dict]) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
-def _save_dataset_dict(out_dir: pathlib.Path) -> None:
+def _save_dataset_dict(out_dir: pathlib.Path, expected_counts: dict[str, int] | None = None) -> None:
     """Save the kept JSONL files as `<out_dir>/hf_dataset`, a DatasetDict with `train` and `validation`.
 
     The import is lazy so the offline path and its tests need no `datasets` install; a clear error names the package
@@ -270,6 +280,10 @@ def _save_dataset_dict(out_dir: pathlib.Path) -> None:
         ) from error
     # One split at a time from its file: the 1.8 GB train split never becomes a Python list here.
     splits = {split: datasets.Dataset.from_json(str(out_dir / f"{split}.jsonl")) for split in SPLITS}
+    if expected_counts is not None:
+        counts = {split: len(dataset) for split, dataset in splits.items()}
+        if counts != expected_counts:
+            raise ValueError(f"audited Arrow split counts {counts} differ from {expected_counts}")
     datasets.DatasetDict(splits).save_to_disk(str(out_dir / SAVED_DATASET_DIR))
 
 
@@ -322,7 +336,7 @@ def _hash_tree(root: pathlib.Path) -> dict[str, str]:
 
 def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=None, limit=None,
             save_to_disk: bool = False, tokenizer_revision=None, eval_cases: int = 0) -> dict:
-    """Measure every case, drop the ones above `max_length`, write the kept rows and the JSON report.
+    """Measure the cases, write the kept splits and their report, and refuse any loss from the audited release.
 
     Two passes over each file and one tokenization per case: the first pass stores only the length of each row (in
     order), the second re-reads the file and writes what fits. So a row of exactly `max_length` trains, nothing is
@@ -331,10 +345,17 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
     needs no `datasets` install, and then a stale `<out_dir>/hf_dataset` from an earlier run is removed so the report
     on disk never describes a tree that the run did not write.
     """
+    is_audited = str(source) == "audited"
+    tokenizer_name = str(getattr(tokenizer, "name_or_path", "fake"))
+    if is_audited:
+        audited.validate_settings(max_length, limit, eval_cases)
+        if (tokenizer_name, tokenizer_revision) != (MODEL, MODEL_REVISION):
+            raise ValueError(f"audited SFT requires tokenizer {MODEL} at {MODEL_REVISION}")
     directory = resolve_source(source, revision)
     from_hub = is_hub_source(source)
     split_names = ("train.jsonl", "validation.jsonl")
-    verified = verify_sha256sums(directory, only=split_names, required=from_hub)
+    pinned = {f"{split}.jsonl": digest for split, digest in audited.SPLIT_SHA256.items()} if is_audited else None
+    verified = verify_sha256sums(directory, only=split_names, required=from_hub, pinned=pinned)
     if from_hub and sorted(verified) != sorted(split_names):
         raise ValueError(f"{directory}/SHA256SUMS verified {verified}, not both SFT splits")
     out_dir = pathlib.Path(out_dir)
@@ -383,6 +404,8 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
                 {"id": row.get("id"), "split": split, "country": row.get("country"), "tokens": tokens}
             )
             if tokens > max_length:
+                if is_audited:
+                    raise ValueError(f"{path}: row {index + 1} has {tokens} tokens, above audited max_length={max_length}")
                 drops.append({"id": row.get("id"), "country": row.get("country"), "tokens": tokens})
             else:
                 fitting.append({"index": index, "id": row.get("id"), "country": row.get("country"), "tokens": tokens})
@@ -402,6 +425,11 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
         longest_kept = max([longest_kept, *(row["tokens"] for row in written)])
         kept[split] = len(written)
         dropped[split] = drops
+        if is_audited:
+            expected = audited.SPLIT_COUNTS[split]
+            if kept[split] != expected:
+                raise ValueError(f"{path}: audited {split} split has {kept[split]} rows, expected {expected}")
+            continue
         if kept[split] == 0:
             raise ValueError(
                 f"{path}: none of its {len(lengths)} measured {split} rows is at most max_length={max_length}; "
@@ -409,15 +437,24 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
             )
         _write_kept(path, out_dir / f"{split}.jsonl", lengths, max_length, selected)
 
+    if is_audited:
+        for destination in destinations:
+            shutil.copyfile(directory / destination.name, destination)
     split_sha256 = {split: _sha256(out_dir / f"{split}.jsonl") for split in SPLITS}
-    tokenizer_name = str(getattr(tokenizer, "name_or_path", "fake"))
-    source_revision = (revision or HF_REVISION) if from_hub else None
+    if is_audited and split_sha256 != audited.SPLIT_SHA256:
+        raise ValueError("the copied JSONL files differ from the pinned audited SHA-256 digests")
+    source_revision = (audited.DATASET_REVISION if is_audited else revision or HF_REVISION) if from_hub else None
     preparation_id = _preparation_id(split_sha256, max_length, tokenizer_name, tokenizer_revision, source_revision,
                                      eval_cases)
 
     arrow_sha256 = None
     if save_to_disk:
-        _save_dataset_dict(out_dir)
+        if is_audited:
+            if saved_dir.is_dir():
+                shutil.rmtree(saved_dir)
+            _save_dataset_dict(out_dir, expected_counts=audited.SPLIT_COUNTS)
+        else:
+            _save_dataset_dict(out_dir)
         saved_dir.mkdir(parents=True, exist_ok=True)
         (saved_dir / "preparation_id.txt").write_text(preparation_id + "\n", encoding="utf-8")
         arrow_sha256 = _hash_tree(saved_dir)
@@ -446,6 +483,8 @@ def prepare(source, out_dir, tokenizer, max_length, report_path=None, revision=N
         report["eval_subset"] = eval_subset
     if limit is not None:
         report["limit"] = limit
+    if is_audited:
+        report.update(source_repo=audited.DATASET_REPO, tokenizer_revision=tokenizer_revision)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report
@@ -489,8 +528,7 @@ def main(argv=None, tokenizer=None) -> int:
     parser.add_argument(
         "--source",
         required=True,
-        help="A directory holding train.jsonl, validation.jsonl and an optional SHA256SUMS, or 'hf' for the pinned "
-        "Hub dataset.",
+        help="A local directory, 'hf' for the legacy Hub dataset, or 'audited' for the audited release.",
     )
     parser.add_argument("--out", required=True, help="Directory the kept train.jsonl and validation.jsonl go to.")
     parser.add_argument(
@@ -502,7 +540,7 @@ def main(argv=None, tokenizer=None) -> int:
     parser.add_argument("--tokenizer", default=MODEL, help=f"Tokenizer to measure with (default {MODEL}).")
     parser.add_argument("--tokenizer-revision", default=MODEL_REVISION, help="Hub revision of that tokenizer.")
     parser.add_argument("--report", default=None, help="JSON report path (default <out>/length_report.json).")
-    parser.add_argument("--hf-revision", default=HF_REVISION, help="Hub revision of the dataset, for --source hf.")
+    parser.add_argument("--hf-revision", help="Dataset revision. Each Hub source defaults to its pinned revision.")
     parser.add_argument("--limit", type=int, default=None, help="Measure only the first N rows of each split.")
     parser.add_argument(
         "--eval-cases",
@@ -517,6 +555,15 @@ def main(argv=None, tokenizer=None) -> int:
         help="Write only the kept JSONL files, not the DatasetDict under <out>/hf_dataset.",
     )
     args = parser.parse_args(argv)
+    if args.source == "audited":
+        try:
+            audited.validate_settings(args.max_length, args.limit, args.eval_cases)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.hf_revision not in (None, audited.DATASET_REVISION):
+            parser.error(f"audited SFT requires dataset revision {audited.DATASET_REVISION}")
+        if (args.tokenizer, args.tokenizer_revision) != (MODEL, MODEL_REVISION):
+            parser.error(f"audited SFT requires tokenizer {MODEL} at {MODEL_REVISION}")
     if tokenizer is None:
         tokenizer = load_tokenizer(args.tokenizer, args.tokenizer_revision)
     report = prepare(

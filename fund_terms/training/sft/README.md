@@ -10,6 +10,39 @@ Halo LoRA SFT of `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` (revision `
 | `push_checkpoint.py` | Uploads one checkpoint from the `ft-sft-checkpoints` volume to a private Hugging Face model repo, from a CPU container (the weights never pass through the local machine) |
 | `tests/` | Offline tests |
 
+## Audited dataset
+
+The audited memory test runs three updates, then saves and reloads. Historical runs keep four. Use `--source audited` to prepare the pinned `gambitech/fund-terms-review-sft-audited-3486` release. Preparation checks both release SHA-256 digests and measures every row with the pinned Lightning tokenizer. It copies all 3,486 training rows, including deliberate repeats, and all 300 validation rows in file order. A row over 98,304 tokens stops preparation. Omit `--limit` and leave `--eval-cases` unset or set it to zero.
+
+From the repository root, use the CPU dependencies listed under Prepare data locally.
+
+```sh
+python3 fund_terms/training/sft/prepare_data.py --source audited --out /tmp/sft_audited --max-length 98304
+```
+
+With Modal budget approval, run the stages in this order.
+
+```sh
+modal run fund_terms/training/sft/modal_app.py --stage size --audited --max-length 98304
+modal run fund_terms/training/sft/modal_app.py --stage memtest --audited --max-length 98304
+modal run fund_terms/training/sft/modal_app.py --stage train --audited --max-length 98304 --run-name audited-sft-01
+```
+
+For a workspace without a Hub secret, run the local preparation command above in the Halo image, then use the following commands. The upload must place `length_report.json`, both JSONL splits and `hf_dataset` directly inside `/sft_audited`. Both training stages verify the prepared data. The audited run disables Trackio. Access the private checkpoint from the owner’s machine for upload.
+
+```sh
+modal volume create ft-sft-data
+modal volume put ft-sft-data /tmp/sft_audited /sft_audited
+export FT_SFT_STAGED=1
+modal run --detach fund_terms/training/sft/modal_app.py --stage memtest --audited --max-length 98304
+# After reviewing memory, loss, save and reload
+modal run --detach fund_terms/training/sft/modal_app.py --stage train --audited --max-length 98304 --run-name audited-sft-01
+```
+
+The Modal jobs use `/data/sft_audited`. This smaller run warms up for three updates and saves and evaluates every eight updates. The historical recipe keeps its original schedule. Training evaluates the full validation split and selects the saved checkpoint with the lowest finite validation loss. To resume an audited checkpoint, keep `--audited` and use the original run name with `--resume <attempt-id>/checkpoint-<step>`. Resume checks the release and the original preparation's hashes before it launches Halo. Omit `--audited` to replay the historical dataset and its default validation sample.
+
+After validation, upload the selected SFT checkpoint privately to [mlemes/ft-nemotron-sft-v6](https://huggingface.co/mlemes/ft-nemotron-sft-v6) using `--repo-id mlemes/ft-nemotron-sft-v6`. Record the weight revision before generating answers. Keep the datasets under `gambitech`. Reserve that organization’s model namespace for later public releases.
+
 ## Offline tests
 
 Run from the directory containing this README. The tests use `pytest` and `PyYAML`. Tests that compare the recipe against Halo's source skip in the standalone candidate.
@@ -111,11 +144,15 @@ Tokens with the pinned chat template, prompt plus answer:
 
 No case exceeds 131,072 tokens; 216 of 10,279 (2.1%) exceed 98,304. Keeping every case needs `max_length` of at least 126,691. Average train case is 54.6k tokens, so about 487M train tokens per epoch (the design doc's 426M was a characters/4 estimate).
 
-## Not measured
+## Single-node rerun for judges
 
-- Peak memory, tokens/s and cost at any `max_length` above 16,384. Halo's efficiency numbers never reach `trainer_state.json` (the callback adds them after the Trainer copies the log entry), so `memtest` reads `avg_tokens_per_second` (per GPU) and `avg_cluster_tokens_per_second` from the captured torchrun console (`torchrun.log` in the attempt directory) and reports `unavailable` with a reason when the line format differs. The console callback prints floats as quoted strings (`'avg_tokens_per_second': '512.5'`); quoted, bare and scientific-notation values are read, and `logged_steps` counts distinct steps, keyed by epoch on the console and by `step` in a trainer log history: the end-of-training summary record (`train_runtime`) is not a step, and a line without an epoch cannot be told from another, so it is not read. Not yet seen in a real run: those two keys appeared in none of the local smoke logs, whose runs were shorter than the two warm-up steps. The recipe's 56-66 GiB was measured at 16,384. Halo context parallelism supports full fine-tuning only, so LoRA at 100k+ tokens must fit on EP=8 alone: unknown until `memtest` runs.
-- Whether the trial really processes rows of the declared width. Halo's packing collator flattens one rank's micro-batch into a single `[1, batch × seq_length]` row and the loop logs attended, padding-excluded tokens, so no processed batch's width is readable afterwards; `memtest` records `processed_width_per_rank_bound`, the width the config implies (a bound, not an observed shape), and checks the prepared lengths fit the ceiling; the GPU memory number is the only confirmation. What is offline-verifiable is that the config parses with the recipe's own defaults, below.
-- The Halo config's parsed values: `tests/test_config_halo_parse.py` runs Halo's own `HaloArgumentParser` on the base config and on the derived `memtest`/`train` configs when torch, TRL and Halo are importable, and skips otherwise.
-- `modal_app.py` has never run: the Halo checkout path (`/workspace`, from the Dockerfile), the `max_steps`/`resume_from_checkpoint` overrides and `ep_buffer_backend: legacy` on Nemotron/H200 are unverified on the image.
-- Dataset SHA-256 of the Hub snapshot: the pinned revision is recorded and `SHA256SUMS` was not checked (no HF access used).
-- `save_only_model: true` means a restart from a checkpoint restores weights, not optimizer state.
+From the checkout root, use Halo Blackwell 1.3.0 on eight B200s. The public-image command needs no Modal workspace. It uses the same recipe and checkpoint selector as Modal, with reporting disabled. This relies on Hub access to the pinned data, which remains private during review. Choose a fresh output directory with enough room for the dataset and four merged checkpoints.
+
+```sh
+python3 fund_terms/training/sft/retrain.py --out /tmp/fund-terms-v2 --dry-run
+python3 fund_terms/training/sft/retrain.py --out /tmp/fund-terms-v2
+```
+
+The first command prints the effective configuration. The second prepares the data, trains and reports the checkpoint with the lowest finite validation loss. Add `--audited` and choose another output directory for V6. The measured V2 GPU run used the original Modal launcher. A GPU rerun of the standalone command remains pending.
+
+A weights-only restart reinitializes Adam moments. Treat resumed training as a separate attempt.

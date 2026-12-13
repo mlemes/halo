@@ -65,7 +65,7 @@ merge_expert_lora_on_save: true       # fold both halves into the base at every 
 # --- Attention & sequence ---
 # Packed rows keep their documents apart: the Mamba scan and conv read seq_idx, attention cu_seq_lens.
 packing: true
-max_length: 16384  # PLACEHOLDER: set to the longest kept case after the memory test (see README); recipe value is too short for our ~48k-token cases
+max_length: 98304  # V2 and V6 on eight B200 GPUs
 
 # --- Training schedule ---
 per_device_train_batch_size: 1        # batch>1 flattens into one wider row; scale with GA

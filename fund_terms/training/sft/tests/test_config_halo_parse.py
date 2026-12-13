@@ -177,7 +177,7 @@ def test_the_fund_terms_changes_are_in_place():
     assert values["output_dir"] == "/checkpoints/ft-nemotron-sft"
     # Logged to a private Trackio Space with HF_TOKEN; no W&B key is needed.
     assert values["report_to"] == "trackio" and values["hub_private_repo"] is True
-    assert "PLACEHOLDER" in CONFIG.read_text(encoding="utf-8").split("max_length:")[1].splitlines()[0]
+    assert values["max_length"] == 98304
 
 
 @requires_halo_checkout
@@ -329,7 +329,10 @@ def test_the_real_halo_parser_accepts_the_base_and_the_derived_configs(tmp_path)
     except ImportError as error:                           # Halo's own dependencies are not installed
         pytest.skip(f"halo is not importable here: {error}")
 
-    _, configs = derived_configs(tmp_path)
+    app, configs = derived_configs(tmp_path)
+    configs["audited"] = app.train_config(
+        CONFIG, "/data/sft_audited/hf_dataset", 98304, "audited-sft-01", tmp_path / "audited", audited=True
+    )
     parser = HaloArgumentParser((SFTScriptArguments, trl.SFTConfig, ModelArguments, ParallelismArguments))
     for name, config in (("base", config_values()), *configs.items()):
         path = pathlib.Path(tmp_path) / f"{name}.yaml"

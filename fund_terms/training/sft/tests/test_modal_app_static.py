@@ -12,15 +12,7 @@ MODAL_APP = SFT_DIR / "modal_app.py"
 HF_TOKEN = re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")
 
 
-def _derive_config():
-    tree = ast.parse(MODAL_APP.read_text(encoding="utf-8"))
-    node = next(
-        item for item in tree.body
-        if isinstance(item, ast.FunctionDef) and item.name == "derive_config"
-    )
-    namespace = {}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(MODAL_APP), "exec"), namespace)
-    return namespace["derive_config"]
+from recipe import derive_config  # noqa: E402
 
 
 def test_source_parses_and_holds_the_pinned_contract():
@@ -31,7 +23,9 @@ def test_source_parses_and_holds_the_pinned_contract():
         node.name for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
-    assert {"size_dataset", "memory_test", "train", "main", "derive_config"} <= functions
+    assert {"size_dataset", "memory_test", "train", "main"} <= functions
+    assert any(isinstance(node, ast.ImportFrom) and node.module == "recipe"
+               and any(item.name == "derive_config" for item in node.names) for node in ast.walk(tree))
 
     for needle in (
         "B200:8",
@@ -92,7 +86,6 @@ def test_the_stages_use_the_prepared_dataset_dict():
 
 
 def test_derive_config_is_pure_and_merges_overrides(tmp_path):
-    derive_config = _derive_config()
     base = {
         "max_length": 16384,
         "output_dir": "checkpoints/original",

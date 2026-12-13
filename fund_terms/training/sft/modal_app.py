@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import re
 import subprocess
@@ -38,6 +37,33 @@ from pathlib import Path
 
 import modal
 import yaml
+
+if __package__:
+    from . import audited as audited_release
+    from .recipe import (
+        TORCHRUN_ENV,
+        committed_checkpoints,
+        derive_config,
+        read_trainer_state,
+        select_best_checkpoint,
+        train_config,
+    )
+    from .recipe import (
+        eval_loss_history as eval_loss_history,
+    )
+else:
+    import audited as audited_release
+    from recipe import (
+        TORCHRUN_ENV,
+        committed_checkpoints,
+        derive_config,
+        read_trainer_state,
+        select_best_checkpoint,
+        train_config,
+    )
+    from recipe import (
+        eval_loss_history as eval_loss_history,
+    )
 
 # --- Pinned inputs ---------------------------------------------------------
 # 8xH200 ran out of memory at 131,072 and 98,304 (memtests of 2026-12-08: about 136 of 140 GiB allocated per GPU in
@@ -197,11 +223,19 @@ VOLUMES = {
     "/root/.cache/huggingface": cache_volume,
 }
 # HF_TOKEN loads the pinned model and writes the Trackio dashboard (report_to: trackio in the config).
-SECRETS = [modal.Secret.from_name("huggingface")]
+def _secrets():
+    # Set on the launch host when the private dataset is already staged.
+    if os.environ.get("FT_SFT_STAGED") == "1":
+        # The worker imports this module again. Give both sides the same dependency graph.
+        return [modal.Secret.from_dict({"FT_SFT_STAGED": "1"})]
+    return [modal.Secret.from_name("huggingface")]
+
+
+SECRETS = _secrets()
 # The first memtest at 131,072 (2026-12-08, attempt 20261208T023828Z-246e6863) ran out of memory in the backward
 # recompute of a Mamba layer's fp32 chunk scan, with 5-14 GiB per GPU reserved but unallocated. Halo's docs set
 # expandable segments on an EP run only to fit (agent-docs/reference/configuration-reference.md, about 1.5% slower).
-TORCHRUN_ENV = {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
+
 # The evaluation split is a fixed 300-case subset of the fitting validation rows (per-country shares), chosen on
 # 2026-12-08 to cut evaluation cost about 78% at the same eval_steps; `--eval-cases 0` keeps every validation row.
 EVAL_CASES = 300
@@ -218,13 +252,18 @@ cpu_image = (
         "tokenizers==0.23.1",
         "datasets==5.0.1",
     )
-    .add_local_file(str(LOCAL_DIR / "prepare_data.py"), "/app/prepare_data.py", copy=True)
+    .add_local_file(str(LOCAL_DIR / "prepare_data.py"), "/root/prepare_data.py", copy=True)
+    .add_local_file(str(LOCAL_DIR / "audited.py"), "/root/audited.py", copy=True)
+    .add_local_file(str(LOCAL_DIR / "recipe.py"), "/root/recipe.py", copy=True)
 )
 gpu_image = (
     modal.Image.from_registry(HALO_IMAGE)
     # Nothing is installed into the public image: Trackio is installed at run time (see _runtime_packages), so the
     # image is the released one and the patch needs no rebuild or restart.
     .add_local_dir(str(LOCAL_DIR), "/app/sft", copy=False)
+    # Modal imports modal_app.py from /root in the worker.
+    .add_local_file(str(LOCAL_DIR / "audited.py"), "/root/audited.py", copy=False)
+    .add_local_file(str(LOCAL_DIR / "recipe.py"), "/root/recipe.py", copy=False)
 )
 # The config is also inside /app/sft/configs; this puts it at a stable path.
 if CONFIG.exists():
@@ -232,20 +271,6 @@ if CONFIG.exists():
 
 
 # --- Pure helpers ----------------------------------------------------------
-def derive_config(base: dict | str, overrides: dict) -> dict:
-    """Return a deep copy of ``base`` (a mapping or a YAML path) with ``overrides`` applied."""
-    import copy
-    import pathlib
-
-    import yaml
-
-    if not isinstance(base, dict):
-        base = yaml.safe_load(pathlib.Path(base).read_text(encoding="utf-8"))
-    merged = copy.deepcopy(base)
-    merged.update(copy.deepcopy(overrides))
-    return merged
-
-
 def _config_path() -> Path:
     for path in (Path(CONFIG_REMOTE), Path("/app/sft/configs") / CONFIG.name):
         if path.exists():
@@ -317,27 +342,6 @@ def memtest_config(base: dict | str, prepared: Path | str, max_length: int, step
     )
 
 
-def train_config(
-    base: dict | str,
-    prepared: Path | str,
-    max_length: int,
-    run_name: str,
-    run_dir: Path | str,
-    resume: str = "",
-) -> dict:
-    """The base recipe with the run's dataset, width, name and output dir; ``resume`` continues a checkpoint."""
-    overrides = {
-        "dataset": [str(prepared)],
-        "model_revision": MODEL_REVISION,
-        "max_length": max_length,
-        "output_dir": str(run_dir),
-        "run_name": run_name,
-    }
-    if resume:
-        overrides["resume_from_checkpoint"] = resume
-    return derive_config(base, overrides)
-
-
 def resolve_resume(run_dir: Path | str, resume: str) -> str:
     """The checkpoint directory ``--resume`` names, as an absolute path under ``run_dir``.
 
@@ -390,7 +394,9 @@ def release_run_lock(lock: Path | str) -> None:
     Path(lock).unlink(missing_ok=True)
 
 
-def prepared_dataset_info(max_length: int, exact: bool = False, prepared_dir: Path | str | None = None) -> dict:
+def prepared_dataset_info(
+    max_length: int, exact: bool = False, prepared_dir: Path | str | None = None, audited: bool = False
+) -> dict:
     """Verify the prepared split on the volume and return what a run records about it.
 
     The report and the ``hf_dataset`` tree are one write (``prepare_data.py``): the preparation id in the tree's
@@ -398,28 +404,33 @@ def prepared_dataset_info(max_length: int, exact: bool = False, prepared_dir: Pa
     recorded source revision must be the pinned ``DATASET_REVISION``. Anything else means the report describes other
     rows than the ones Halo will train on.
     """
-    prepared_dir = Path(PREPARED_DIR if prepared_dir is None else prepared_dir)
+    if audited:
+        audited_release.validate_settings(max_length)
+    if prepared_dir is None:
+        prepared_dir = audited_release.PREPARED_DIR if audited else PREPARED_DIR
+    prepared_dir = Path(prepared_dir)
+    size_command = "--stage size --audited" if audited else "--stage size"
+    dataset_revision = audited_release.DATASET_REVISION if audited else DATASET_REVISION
     hf_dataset = prepared_dir / "hf_dataset"
     if not hf_dataset.is_dir():
         raise FileNotFoundError(
             f"Prepared dataset {hf_dataset} is missing; run "
-            "`modal run fund_terms/training/sft/modal_app.py --stage size` first "
-            "(it writes the kept JSONL files and hf_dataset under /data/sft_prepared)."
+            f"`modal run fund_terms/training/sft/modal_app.py {size_command}` first."
         )
     report_file = prepared_dir / "length_report.json"
     if not report_file.is_file():
-        raise FileNotFoundError(f"{report_file} is missing; rerun `--stage size`.")
+        raise FileNotFoundError(f"{report_file} is missing; rerun `{size_command}`.")
     report = json.loads(report_file.read_text(encoding="utf-8"))
     if "limit" in report:
-        raise ValueError("the prepared data came from a --limit run (partial); rerun `--stage size` without --limit.")
+        raise ValueError(f"the prepared data came from a --limit run (partial); rerun `{size_command}` without --limit.")
     if report.get("hf_dataset") is not True:
         raise ValueError(
             f"{report_file} does not record hf_dataset: true, so the DatasetDict was not saved with those rows; "
-            "rerun `--stage size` without --no-save-to-disk."
+            f"rerun `{size_command}` without --no-save-to-disk."
         )
     preparation_id = report.get("preparation_id")
     if not isinstance(preparation_id, str) or not preparation_id:
-        raise ValueError(f"{report_file} records no preparation_id; rerun `--stage size` with this checkout.")
+        raise ValueError(f"{report_file} records no preparation_id; rerun `{size_command}` with this checkout.")
     marker = hf_dataset / "preparation_id.txt"
     if not marker.is_file():
         raise FileNotFoundError(f"{marker} is missing, so {hf_dataset} was not written with the report.")
@@ -427,54 +438,58 @@ def prepared_dataset_info(max_length: int, exact: bool = False, prepared_dir: Pa
     if written_by != preparation_id:
         raise ValueError(
             f"{hf_dataset} was written by preparation {written_by!r} but {report_file} records "
-            f"{preparation_id!r}: the tree and the report are from different runs; rerun `--stage size`."
+            f"{preparation_id!r}: the tree and the report are from different runs; rerun `{size_command}`."
         )
     recorded_revision = next((report[key] for key in REPORT_REVISION_KEYS if report.get(key)), None)
     if recorded_revision is None:
         raise ValueError(
-            f"{report_file} records no source revision, so the run could not claim the pinned {DATASET_REVISION}; "
-            "rerun `--stage size` with this checkout."
+            f"{report_file} records no source revision, so the run could not claim the pinned {dataset_revision}; "
+            f"rerun `{size_command}` with this checkout."
         )
-    if recorded_revision != DATASET_REVISION:
+    if recorded_revision != dataset_revision:
         raise ValueError(
-            f"the prepared data was measured from revision {recorded_revision}, not the pinned {DATASET_REVISION}; "
-            "rerun `--stage size`."
+            f"the prepared data was measured from revision {recorded_revision}, not the pinned {dataset_revision}; "
+            f"rerun `{size_command}`."
         )
     expected = report.get("split_sha256")
     if not isinstance(expected, dict) or any(split not in expected for split in SPLITS):
-        raise ValueError(f"{report_file} records no split_sha256 for {SPLITS}; rerun `--stage size`.")
+        raise ValueError(f"{report_file} records no split_sha256 for {SPLITS}; rerun `{size_command}`.")
+    if audited:
+        _verify_audited_report(report, report_file)
     observed = {}
     for split in SPLITS:
         path = prepared_dir / f"{split}.jsonl"
         if not path.is_file():
-            raise FileNotFoundError(f"{path} is missing; rerun `--stage size`.")
+            raise FileNotFoundError(f"{path} is missing; rerun `{size_command}`.")
         observed[split] = _sha256(path)
         if observed[split] != expected[split]:
             raise ValueError(
                 f"{path} is {observed[split]} but {report_file} records {expected[split]} for it: the rows changed "
-                "after they were measured; rerun `--stage size`."
+                f"after they were measured; rerun `{size_command}`."
             )
     arrow_expected = report.get("hf_dataset_sha256")
     if not isinstance(arrow_expected, dict) or not arrow_expected:
         raise ValueError(
             f"{report_file} records no hf_dataset_sha256: the files Halo reads (the Arrow tree) were never hashed; "
-            "rerun `--stage size` with this checkout."
+            f"rerun `{size_command}` with this checkout."
         )
+    if audited and (hf_dataset / "test").exists():
+        raise ValueError(f"{hf_dataset} contains a test split; rerun `{size_command}`.")
     arrow_observed = hash_tree(hf_dataset, exclude=("preparation_id.txt",))
     if arrow_observed != arrow_expected:
         changed = sorted(name for name in set(arrow_observed) | set(arrow_expected)
                          if arrow_observed.get(name) != arrow_expected.get(name))
         raise ValueError(
             f"{hf_dataset} differs from what the report hashed ({len(changed)} file(s), e.g. {changed[:3]}): the "
-            "Arrow files Halo trains on changed after they were written; rerun `--stage size`."
+            f"Arrow files Halo trains on changed after they were written; rerun `{size_command}`."
         )
     prepared_max = int(report["max_length"])
     if (exact and prepared_max != max_length) or prepared_max < max_length:
         raise ValueError(
             f"prepared data was filtered at max_length={prepared_max}, run wants {max_length}; "
-            f"rerun `--stage size --max-length {max_length}` so the dropped cases are recorded."
+            f"rerun `{size_command} --max-length {max_length}` so the dropped cases are recorded."
         )
-    return {
+    info = {
         "hf_dataset": str(hf_dataset),
         "preparation_id": preparation_id,
         "split_sha256": observed,
@@ -483,6 +498,49 @@ def prepared_dataset_info(max_length: int, exact: bool = False, prepared_dir: Pa
         "source_revision": recorded_revision,
         "report": report,
     }
+    if audited:
+        info.update(dataset_repo=audited_release.DATASET_REPO, dataset_revision=dataset_revision)
+    return info
+
+
+def _verify_audited_report(report: dict, path: Path) -> None:
+    """Require the audited release and a measurement with every row inside the fixed width."""
+    for key, expected in {
+        "source_repo": audited_release.DATASET_REPO,
+        "source_revision": audited_release.DATASET_REVISION,
+        "max_length": audited_release.MAX_LENGTH,
+        "tokenizer": MODEL,
+        "tokenizer_revision": MODEL_REVISION,
+        "kept": audited_release.SPLIT_COUNTS,
+        "dropped": {split: [] for split in SPLITS},
+        "split_sha256": audited_release.SPLIT_SHA256,
+    }.items():
+        if report.get(key) != expected:
+            raise ValueError(f"{path} has invalid audited {key}; rerun `--stage size --audited`.")
+    longest = report.get("longest_kept")
+    if type(longest) is not int or not 0 < longest <= audited_release.MAX_LENGTH:
+        raise ValueError(f"{path} has invalid audited longest_kept; rerun `--stage size --audited`.")
+    if "eval_subset" in report:
+        raise ValueError(f"{path} records a validation subset; rerun `--stage size --audited` for the whole split.")
+
+
+def _reject_unsafe_audited_config(config: dict) -> None:
+    """Refuse recipe overrides that change which rows or tokens Halo reads."""
+    if config.get("model_name_or_path") != MODEL:
+        raise ValueError(f"audited SFT requires model_name_or_path={MODEL}")
+    if config.get("conversation_field", "messages") != "messages":
+        raise ValueError("audited SFT requires conversation_field=messages")
+    if not config.get("model_supports_system_role", True):
+        raise ValueError("audited SFT requires model_supports_system_role=true")
+    for field in (
+        "dataset_ratio", "test_size", "chat_template", "system_prompt", "bos_token", "eos_token",
+        "tools_field", "reasoning_effort_field",
+    ):
+        if config.get(field) is not None:
+            raise ValueError(f"audited SFT requires {field} to be unset")
+    for field in ("added_special_tokens", "interleaved_thinking", "dataloader_drop_last", "tree_packing"):
+        if config.get(field):
+            raise ValueError(f"audited SFT requires {field} to be disabled")
 
 
 def _eval_subset_summary(report: dict) -> dict | None:
@@ -611,50 +669,6 @@ def _last_checkpoint(run_dir: Path) -> Path:
     raise FileNotFoundError(f"no saved checkpoint under {run_dir}")
 
 
-def read_trainer_state(checkpoint: Path) -> dict:
-    """The checkpoint's ``trainer_state.json``: rotation keeps it only for a complete checkpoint."""
-    path = Path(checkpoint) / "trainer_state.json"
-    if not path.is_file():
-        raise FileNotFoundError(f"{path} is missing, so {checkpoint} is not a complete checkpoint")
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def eval_loss_history(history: list | None) -> dict[int, float]:
-    """``{step: eval_loss}`` from a ``trainer_state.json`` log history; a later entry for a step wins."""
-    losses: dict[int, float] = {}
-    for entry in history or []:
-        if not isinstance(entry, dict) or "eval_loss" not in entry:
-            continue
-        try:
-            value = float(entry["eval_loss"])
-            step = int(entry["step"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        # NaN compares false with everything, so one could win min() by order; inf is no loss either.
-        if math.isfinite(value):
-            losses[step] = value
-    return losses
-
-
-def committed_checkpoints(run_dir: Path | str) -> list[tuple[int, Path, dict]]:
-    """``(step, path, trainer_state)`` of each ``checkpoint-*`` whose ``trainer_state.json`` reads, newest first.
-
-    A save interrupted by a kill leaves the newest directory without a state file; looking only at it would lose the
-    run's progress and its evaluations, so the scan goes on to the next older one."""
-    found = []
-    for path in Path(run_dir).glob("checkpoint-*"):
-        suffix = path.name.rsplit("-", 1)[-1]
-        if not path.is_dir() or not suffix.isdigit():
-            continue
-        try:
-            state = read_trainer_state(path)
-        except (FileNotFoundError, ValueError):
-            continue
-        if isinstance(state, dict):
-            found.append((int(suffix), path, state))
-    return sorted(found, key=lambda item: item[0], reverse=True)
-
-
 def resume_source(run_root: Path | str, resume: str) -> dict | None:
     """``{"attempt_id", "step"}`` of the checkpoint a resume names (``attempt_id`` None for one directly under the
     run's root); None for a fresh run. ``resume`` is the absolute path ``resolve_resume`` returns."""
@@ -672,7 +686,10 @@ RESUME_IDENTITY_KEYS = ("preparation_id", "split_sha256", "hf_dataset_sha256", "
 
 def resume_identity(run_info: dict) -> dict:
     """What an attempt was trained on: a resume or a best-checkpoint search crosses only attempts that agree on it."""
-    return {key: run_info.get(key) for key in RESUME_IDENTITY_KEYS}
+    identity = {key: run_info.get(key) for key in RESUME_IDENTITY_KEYS}
+    if "dataset_repo" in run_info:
+        identity.update(dataset_repo=run_info["dataset_repo"], dataset_revision=run_info.get("dataset_revision"))
+    return identity
 
 
 def _read_run_record(path: Path) -> dict | None:
@@ -777,61 +794,6 @@ def resume_lineage(attempts_root: Path | str, run_root: Path | str, source: dict
         if source is None and "resume_source" not in recorded and recorded.get("resume_from_checkpoint"):
             source = resume_source(run_root, recorded["resume_from_checkpoint"])
     return chain, 0
-
-
-def select_best_checkpoint(run_dir: Path | str, ancestors: tuple | list = (), floor: int = 0) -> dict:
-    """The lowest finite evaluation loss Halo logged, and the checkpoint that holds those weights.
-
-    Selection happens here, after the run: Halo refuses ``load_best_model_at_end`` for a merged EP LoRA checkpoint
-    (halo/trainers/construction/trainer_rules.py, halo/checkpoint/parallel/resume_weights.py), so the trainer keeps
-    the last step and this reads ``eval_loss`` out of the newest complete ``trainer_state.json``. A NaN or infinite
-    loss never wins; with no finite loss at all ``best_step`` is None and the caller must fail the run.
-
-    A resumed attempt writes its own directory but carries the evaluation history of the attempt it continued, so the
-    best step may be a checkpoint of an earlier attempt: ``ancestors`` is ``resume_chain``'s ``(directory, highest
-    step)`` list, nearest first. The exact legacy source step, when present, also bounds the inherited evaluations.
-    """
-    run_dir = Path(run_dir)
-    complete = committed_checkpoints(run_dir)
-    if not complete:
-        return {"best_step": None, "best_checkpoint": None, "reason": f"no complete checkpoint-* under {run_dir}"}
-    last = complete[0][1]
-    for _, highest, *exact in ancestors:
-        if exact:
-            floor = max(floor, min(highest, exact[0] - 1))
-    losses = {step: loss for step, loss in eval_loss_history(complete[0][2].get("log_history")).items() if step > floor}
-    if not losses:
-        return {
-            "best_step": None,
-            "best_checkpoint": None,
-            "reason": f"{last / 'trainer_state.json'} holds no finite eval_loss (was eval_strategy off, or every "
-            "loss NaN?)",
-        }
-    best_step = min(losses, key=lambda step: (losses[step], step))
-    saved = {step for step, _, _ in complete}
-    best_path = run_dir / f"checkpoint-{best_step}"
-    if best_step not in saved:
-        for other, highest, *exact in ancestors:
-            if exact and best_step != exact[0]:
-                continue
-            candidate = Path(other) / f"checkpoint-{best_step}"
-            if best_step <= highest and any(path == candidate for _, path, _ in committed_checkpoints(other)):
-                saved.add(best_step)
-                best_path = candidate
-                break
-    result = {
-        "best_step": best_step,
-        "best_eval_loss": losses[best_step],
-        "eval_loss_by_step": {str(step): loss for step, loss in sorted(losses.items())},
-        "saved_steps": sorted(saved),
-        "best_checkpoint": str(best_path) if best_step in saved else None,
-    }
-    if result["best_checkpoint"] is None:
-        result["reason"] = (
-            f"the best evaluation is step {best_step}, which has no saved checkpoint; raise save_total_limit or "
-            "save at every eval step"
-        )
-    return result
 
 
 def last_global_step(run_dir: Path | str) -> int | None:
@@ -963,7 +925,7 @@ def sequence_width_check(report: dict, max_length: int, per_device_batch_size: i
     volumes={"/data": data, "/root/.cache/huggingface": cache_volume},
     secrets=SECRETS,
 )
-def size_dataset(max_length: int = 131072, limit: int = 0, eval_cases: int = 0) -> dict:
+def size_dataset(max_length: int = 131072, limit: int = 0, eval_cases: int = 0, audited: bool = False) -> dict:
     """Tokenize the training split on CPU, report its length distribution and write the training data.
 
     The stage writes the kept ``train.jsonl``/``validation.jsonl``, the length report and the
@@ -972,19 +934,23 @@ def size_dataset(max_length: int = 131072, limit: int = 0, eval_cases: int = 0) 
     ``/data/sft_prepared/length_report.json``, and ``memtest``/``train`` verify the id, the split hashes and the
     revision before they use it.
     """
-    sys.path.insert(0, "/app")
-    import prepare_data
+    if __package__:
+        from . import prepare_data  # noqa: PLC0415
+    else:
+        import prepare_data  # noqa: PLC0415 (mounted on the CPU image)
 
-    out = str(PREPARED_DIR)
-    report = str(PREPARED_DIR / "length_report.json")
+    if audited:
+        audited_release.validate_settings(max_length, limit or None, eval_cases)
+    prepared_dir = audited_release.PREPARED_DIR if audited else PREPARED_DIR
+    report = str(prepared_dir / "length_report.json")
     argv = [
-        "--source", "hf",
-        "--out", out,
+        "--source", "audited" if audited else "hf",
+        "--out", str(prepared_dir),
         "--report", report,
         "--max-length", str(max_length),
         "--tokenizer", MODEL,
         "--tokenizer-revision", MODEL_REVISION,
-        "--hf-revision", DATASET_REVISION,
+        "--hf-revision", audited_release.DATASET_REVISION if audited else DATASET_REVISION,
     ]
     if limit:
         argv += ["--limit", str(limit)]
@@ -1010,20 +976,24 @@ def size_dataset(max_length: int = 131072, limit: int = 0, eval_cases: int = 0) 
     volumes=VOLUMES,
     secrets=SECRETS,
 )
-def memory_test(max_length: int, steps: int = 4) -> dict:
+def memory_test(max_length: int, steps: int = 4, audited: bool = False) -> dict:
     """Run a few SFT steps at ``max_length`` in this attempt's own directory, sample GPU memory and reload the
     checkpoint.
 
     ``steps`` defaults to 4 because EfficiencyCallback skips the first two completed steps as warm-up; three steps
     leave one logged step with a step time and a token rate.
     """
-    info = prepared_dataset_info(max_length)
+    info = prepared_dataset_info(max_length, audited=audited)
     prepared = info["hf_dataset"]
     attempt_id = new_attempt_id()
     attempt = attempt_dir(MEMTEST_DIR, attempt_id)
     config_path = attempt / "config.yaml"
     run_dir = attempt / "run"
     config = memtest_config(_config_path(), prepared, max_length, steps, run_dir)
+    if config.get("resume_from_checkpoint"):
+        raise ValueError("memory tests cannot resume from a checkpoint")
+    if audited:
+        _reject_unsafe_audited_config(config)
     # Before any GPU time: a prepared ceiling above the trial width would otherwise fail only after the run.
     sequence_width = sequence_width_check(info["report"], max_length, config.get("per_device_train_batch_size", 1))
     started = time.monotonic()
@@ -1059,6 +1029,7 @@ def memory_test(max_length: int, steps: int = 4) -> dict:
         "preparation_id": info["preparation_id"],
         "split_sha256": info["split_sha256"],
         "hf_dataset_sha256": info["hf_dataset_sha256"],
+        **({key: info[key] for key in ("dataset_repo", "dataset_revision")} if audited else {}),
         "train_wall_seconds": train_seconds,
         "train_wall_seconds_covers": "torchrun from dataset preparation through the checkpoint write; the reload is "
         "timed separately",
@@ -1086,7 +1057,7 @@ def memory_test(max_length: int, steps: int = 4) -> dict:
     volumes=VOLUMES,
     secrets=SECRETS,
 )
-def train(max_length: int, run_name: str, resume: str = "") -> dict:
+def train(max_length: int, run_name: str, resume: str = "", audited: bool = False) -> dict:
     """Run the full LoRA SFT and record the run manifest in the attempt's own directory."""
     if max_length <= 0:
         raise ValueError("max_length must be positive")
@@ -1097,7 +1068,7 @@ def train(max_length: int, run_name: str, resume: str = "") -> dict:
         )
     validate_run_name(run_name)
 
-    info = prepared_dataset_info(max_length, exact=True)
+    info = prepared_dataset_info(max_length, exact=True, audited=audited)
     prepared = info["hf_dataset"]
     run_root = Path("/checkpoints") / run_name
     attempt_id = new_attempt_id()
@@ -1123,21 +1094,18 @@ def _train_locked(max_length, run_name, resume, info, prepared, run_root, attemp
     attempts_root = ATTEMPTS_DIR / run_name
     attempt = attempt_dir(attempts_root, attempt_id)
     source = resume_source(run_root, resume)
-    identity = {
-        "preparation_id": info["preparation_id"],
-        "split_sha256": info["split_sha256"],
-        "hf_dataset_sha256": info["hf_dataset_sha256"],
-        "max_length": max_length,
-        "model_revision": MODEL_REVISION,
-    }
+    identity = resume_identity({**info, "max_length": max_length, "model_revision": MODEL_REVISION})
     if source:
         match = resolve_resume_record(attempts_root, run_root, source)
         if match is None:
             raise ValueError(f"--resume {resume!r} has no RUN.json establishing checkpoint ownership")
         record, recorded = match
         recorded_identity = resume_identity(recorded)
-        differs = [key for key in identity if recorded_identity[key] != identity[key]]
-        if differs:
+        if recorded_identity != identity:
+            differs = sorted(
+                key for key in identity.keys() | recorded_identity.keys()
+                if key not in recorded_identity or key not in identity or recorded_identity[key] != identity[key]
+            )
             owner = f"attempt {source['attempt_id']}" if source["attempt_id"] else str(record)
             raise ValueError(f"--resume {resume!r}: {owner} was made with another {', '.join(differs)}")
         if source["attempt_id"] is None:
@@ -1145,7 +1113,14 @@ def _train_locked(max_length, run_name, resume, info, prepared, run_root, attemp
             step = state.get("global_step") if isinstance(state, dict) else None
             if type(step) is not int or step != source["step"]:
                 raise ValueError(f"--resume {resume!r} has no matching global_step in trainer_state.json")
-    config = train_config(_config_path(), prepared, max_length, run_name, run_dir, resume)
+    audited = info["source_revision"] == audited_release.DATASET_REVISION
+    config = train_config(_config_path(), prepared, max_length, run_name, run_dir, resume, audited=audited)
+    if (config.get("resume_from_checkpoint") or "") != resume:
+        raise ValueError("SFT requires a checkpoint verified through --resume")
+    if audited:
+        _reject_unsafe_audited_config(config)
+        if config.get("max_steps", -1) != -1 or config.get("num_train_epochs") != 1:
+            raise ValueError("audited SFT requires exactly one epoch with max_steps unset")
     config_path = _write_config(attempt / "config.yaml", config)
 
     run_info = {
@@ -1154,7 +1129,7 @@ def _train_locked(max_length, run_name, resume, info, prepared, run_root, attemp
         "config": str(config_path),
         "config_sha256": _sha256(config_path),
         "seed": config.get("seed", 0),
-        "dataset_revision": DATASET_REVISION,
+        "dataset_revision": info.get("dataset_revision", DATASET_REVISION),
         "source_revision": info["source_revision"],
         **identity,
         "run_name": run_name,
@@ -1199,20 +1174,31 @@ def _train_locked(max_length, run_name, resume, info, prepared, run_root, attemp
 
 @app.local_entrypoint()
 def main(stage: str, max_length: int = 0, run_name: str = "", limit: int = 0, resume: str = "",
-         eval_cases: int = EVAL_CASES) -> None:
+         eval_cases: int = None, audited: bool = False) -> None:
     """Dispatch one stage from the local terminal."""
+    if audited:
+        max_length = max_length or audited_release.MAX_LENGTH
+        eval_cases = 0 if eval_cases is None else eval_cases
+        if resume and stage != "train":
+            raise SystemExit("--resume requires --stage train")
+        try:
+            audited_release.validate_settings(max_length, limit or None, eval_cases)
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
+    elif eval_cases is None:
+        eval_cases = EVAL_CASES
     if stage == "size":
-        result = size_dataset.remote(max_length=max_length or 131072, limit=limit, eval_cases=eval_cases)
+        result = size_dataset.remote(max_length=max_length or 131072, limit=limit, eval_cases=eval_cases, audited=audited)
     elif stage == "memtest":
         if max_length <= 0:
             raise SystemExit("--max-length is required for the memtest stage")
-        result = memory_test.remote(max_length=max_length)
+        result = memory_test.remote(max_length=max_length, steps=3 if audited else 4, audited=audited)
     elif stage == "train":
         if max_length <= 0:
             raise SystemExit("--max-length is required for the train stage")
         if not run_name:
             raise SystemExit("--run-name is required for the train stage")
-        result = train.remote(max_length=max_length, run_name=run_name, resume=resume)
+        result = train.remote(max_length=max_length, run_name=run_name, resume=resume, audited=audited)
     else:
         raise SystemExit(f"unknown stage {stage!r}; choose size, memtest or train")
     print(json.dumps(result, indent=2, sort_keys=True))
