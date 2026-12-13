@@ -13,13 +13,13 @@ Both runs started from the [same SFT model](https://huggingface.co/mlemes/ft-nem
 
 The two runs took 70m 17s from launch through the last checkpoint check, including GPU queues and CPU checks. The December 13 Modal billing snapshot reported $41.25 for the training app and $4.81 for the two transfers, or $46.06 in metered usage before credits and allowances. The workspace showed $0.00 billed at the check.
 
-White Circle changed how the training update weighted two different answers with the correct verdict on 45 selected cases. That measures the training signal. Only an independent evaluation can show whether B improved the reviews. The two training losses use different rewards and cannot establish a winner.
+White Circle changed how the training update weighted two different answers with the correct verdict on 45 selected cases. That measures the training signal. [Validation](validation-v6-rl.md) and [strict out-of-time results](strict-oot-v6.md) compare each arm with SFT. The two training losses use different rewards and cannot establish a winner.
 
 ## Verification
 
 [Run metrics and tensor checks](rl-v6-runs.json) · [Modal log](https://modal.com/apps/yankaled/main/ap-Gr8Enk5XS2jgpeBn6XtlnK) · [Training source](https://github.com/mlemes/halo-private/tree/80e89c47cf20ce5d3263e8e36355b6187789f8b3/fund_terms/training/rl)
 
-We checked each weight against SFT after training and verified all model files against their private Hugging Face revisions. All 19 files in each export matched their Hub revision. All 13 weight shards differed between the two exports. The Modal client timed out waiting for final log streaming after it returned the checkpoint checks. Modal recorded both GPU calls and all three CPU checks as successful. Both checkpoints inherit the base model’s OpenMDW 1.1 terms. We have kept them private pending evaluation and release review.
+We checked each weight against SFT after training and verified all model files against their private Hugging Face revisions. All 19 files in each export matched their Hub revision. All 13 weight shards differed between the two exports. The Modal client timed out waiting for final log streaming after it returned the checkpoint checks. Modal recorded both GPU calls and all three CPU checks as successful. Both checkpoints inherit the base model’s OpenMDW 1.1 terms. We have kept them private pending release review.
 
 ## Reproduce
 

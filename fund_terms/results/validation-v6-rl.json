@@ -1,0 +1,1397 @@
+{
+  "bootstrap": {
+    "samples": 1000,
+    "seed": 1234
+  },
+  "comparisons": {
+    "v6-a minus base": {
+      "finding_f1_strict": {
+        "ci95": [
+          0.14128,
+          0.2326
+        ],
+        "ci95_fund_family": [
+          0.154514,
+          0.215365
+        ],
+        "delta": 0.184762,
+        "fund_family_clusters": 21
+      },
+      "finding_recall_strict": {
+        "ci95": [
+          0.112764,
+          0.212806
+        ],
+        "ci95_fund_family": [
+          0.126364,
+          0.196675
+        ],
+        "delta": 0.159444,
+        "fund_family_clusters": 21
+      },
+      "verdict_accuracy": {
+        "ci95": [
+          0.046667,
+          0.193333
+        ],
+        "ci95_fund_family": [
+          0.041269,
+          0.200974
+        ],
+        "delta": 0.12,
+        "fund_family_clusters": 21
+      },
+      "verdict_macro_f1": {
+        "ci95": [
+          0.174706,
+          0.292708
+        ],
+        "ci95_fund_family": [
+          0.17618,
+          0.285394
+        ],
+        "delta": 0.233882,
+        "fund_family_clusters": 21
+      }
+    },
+    "v6-a minus v6-sft": {
+      "finding_f1_strict": {
+        "ci95": [
+          0.002667,
+          0.058222
+        ],
+        "ci95_fund_family": [
+          0.007486,
+          0.050793
+        ],
+        "delta": 0.03,
+        "fund_family_clusters": 21
+      },
+      "finding_recall_strict": {
+        "ci95": [
+          -0.005014,
+          0.057778
+        ],
+        "ci95_fund_family": [
+          0.0,
+          0.048989
+        ],
+        "delta": 0.026111,
+        "fund_family_clusters": 21
+      },
+      "verdict_accuracy": {
+        "ci95": [
+          -0.02,
+          0.043333
+        ],
+        "ci95_fund_family": [
+          -0.010208,
+          0.038139
+        ],
+        "delta": 0.013333,
+        "fund_family_clusters": 21
+      },
+      "verdict_macro_f1": {
+        "ci95": [
+          -0.013903,
+          0.044987
+        ],
+        "ci95_fund_family": [
+          -0.009462,
+          0.045022
+        ],
+        "delta": 0.016017,
+        "fund_family_clusters": 21
+      }
+    },
+    "v6-b minus base": {
+      "finding_f1_strict": {
+        "ci95": [
+          0.150392,
+          0.243791
+        ],
+        "ci95_fund_family": [
+          0.166046,
+          0.224921
+        ],
+        "delta": 0.195043,
+        "fund_family_clusters": 21
+      },
+      "finding_recall_strict": {
+        "ci95": [
+          0.123889,
+          0.229444
+        ],
+        "ci95_fund_family": [
+          0.144123,
+          0.206463
+        ],
+        "delta": 0.173333,
+        "fund_family_clusters": 21
+      },
+      "verdict_accuracy": {
+        "ci95": [
+          0.069917,
+          0.21
+        ],
+        "ci95_fund_family": [
+          0.057074,
+          0.218312
+        ],
+        "delta": 0.136667,
+        "fund_family_clusters": 21
+      },
+      "verdict_macro_f1": {
+        "ci95": [
+          0.188605,
+          0.304143
+        ],
+        "ci95_fund_family": [
+          0.184845,
+          0.298556
+        ],
+        "delta": 0.245121,
+        "fund_family_clusters": 21
+      }
+    },
+    "v6-b minus v6-a": {
+      "finding_f1_strict": {
+        "ci95": [
+          -0.009224,
+          0.029282
+        ],
+        "ci95_fund_family": [
+          -0.00059,
+          0.022146
+        ],
+        "delta": 0.010281,
+        "fund_family_clusters": 21
+      },
+      "finding_recall_strict": {
+        "ci95": [
+          -0.008333,
+          0.036667
+        ],
+        "ci95_fund_family": [
+          -0.001133,
+          0.02754
+        ],
+        "delta": 0.013889,
+        "fund_family_clusters": 21
+      },
+      "verdict_accuracy": {
+        "ci95": [
+          0.0,
+          0.036667
+        ],
+        "ci95_fund_family": [
+          0.006348,
+          0.029851
+        ],
+        "delta": 0.016667,
+        "fund_family_clusters": 21
+      },
+      "verdict_macro_f1": {
+        "ci95": [
+          -0.007063,
+          0.030755
+        ],
+        "ci95_fund_family": [
+          0.002569,
+          0.021376
+        ],
+        "delta": 0.011239,
+        "fund_family_clusters": 21
+      }
+    },
+    "v6-b minus v6-sft": {
+      "finding_f1_strict": {
+        "ci95": [
+          0.011,
+          0.071909
+        ],
+        "ci95_fund_family": [
+          0.015879,
+          0.063677
+        ],
+        "delta": 0.040281,
+        "fund_family_clusters": 21
+      },
+      "finding_recall_strict": {
+        "ci95": [
+          0.008875,
+          0.074458
+        ],
+        "ci95_fund_family": [
+          0.01106,
+          0.065863
+        ],
+        "delta": 0.04,
+        "fund_family_clusters": 21
+      },
+      "verdict_accuracy": {
+        "ci95": [
+          0.0,
+          0.063333
+        ],
+        "ci95_fund_family": [
+          0.005101,
+          0.054946
+        ],
+        "delta": 0.03,
+        "fund_family_clusters": 21
+      },
+      "verdict_macro_f1": {
+        "ci95": [
+          -0.004735,
+          0.058869
+        ],
+        "ci95_fund_family": [
+          0.001196,
+          0.057517
+        ],
+        "delta": 0.027256,
+        "fund_family_clusters": 21
+      }
+    },
+    "v6-sft minus base": {
+      "finding_f1_strict": {
+        "ci95": [
+          0.114869,
+          0.19869
+        ],
+        "ci95_fund_family": [
+          0.120425,
+          0.191996
+        ],
+        "delta": 0.154762,
+        "fund_family_clusters": 21
+      },
+      "finding_recall_strict": {
+        "ci95": [
+          0.088875,
+          0.180569
+        ],
+        "ci95_fund_family": [
+          0.089431,
+          0.18166
+        ],
+        "delta": 0.133333,
+        "fund_family_clusters": 21
+      },
+      "verdict_accuracy": {
+        "ci95": [
+          0.04325,
+          0.17675
+        ],
+        "ci95_fund_family": [
+          0.032652,
+          0.184505
+        ],
+        "delta": 0.106667,
+        "fund_family_clusters": 21
+      },
+      "verdict_macro_f1": {
+        "ci95": [
+          0.162859,
+          0.281107
+        ],
+        "ci95_fund_family": [
+          0.162037,
+          0.268183
+        ],
+        "delta": 0.217865,
+        "fund_family_clusters": 21
+      }
+    }
+  },
+  "config_sha256": "44f4ff0aefa0553bfc5024577cccecfeacd4b44d703c6c25d10b438097aee787",
+  "dataset": "gambitech/fund-terms-review-sft-audited-3486",
+  "dataset_revision": "73f53b42554826c7451a8137bd59b792b331b747",
+  "dataset_sha256": "6e11c608133ea0cd0cbd81e6f442f1577211b62ad9670ad31b190ef9068d0b27",
+  "fteval_version": "0.1.0",
+  "hardware": "1x NVIDIA H100 PCIe, 81559 MiB Brev",
+  "one_sided_tests": {
+    "families": 21,
+    "holm": {
+      "a": [
+        0.25390625,
+        0.0537109375,
+        0.001708984375
+      ],
+      "b": [
+        0.07421875,
+        0.025634765625,
+        0.001708984375
+      ],
+      "sft": [
+        0.0537109375,
+        3.4332275390625e-05,
+        0.00048828125
+      ]
+    },
+    "metrics": [
+      "verdict_accuracy",
+      "strict_f1_case_mean",
+      "false_approvals"
+    ],
+    "p": {
+      "0": {
+        "a": [
+          0.25390625,
+          0.016357421875,
+          0.000244140625
+        ],
+        "b": [
+          0.037109375,
+          0.005126953125,
+          0.000244140625
+        ],
+        "sft": [
+          0.013427734375,
+          3.814697265625e-06,
+          6.103515625e-05
+        ]
+      },
+      "all": {
+        "a": [
+          0.25390625,
+          0.016357421875,
+          0.000244140625
+        ],
+        "b": [
+          0.037109375,
+          0.005126953125,
+          0.000244140625
+        ],
+        "sft": [
+          0.013427734375,
+          3.814697265625e-06,
+          6.103515625e-05
+        ]
+      }
+    },
+    "reference": {
+      "a": "sft",
+      "b": "sft",
+      "sft": "base"
+    },
+    "values": {
+      "a": {
+        "0": [
+          0.39,
+          0.21655555555555556,
+          68
+        ],
+        "all": [
+          0.39,
+          0.21655555555555556,
+          68
+        ]
+      },
+      "b": {
+        "0": [
+          0.4066666666666667,
+          0.22683660130718955,
+          74
+        ],
+        "all": [
+          0.4066666666666667,
+          0.22683660130718955,
+          74
+        ]
+      },
+      "base": {
+        "0": [
+          0.27,
+          0.031793363546560476,
+          0
+        ],
+        "all": [
+          0.27,
+          0.031793363546560476,
+          0
+        ]
+      },
+      "sft": {
+        "0": [
+          0.37666666666666665,
+          0.18655555555555556,
+          47
+        ],
+        "all": [
+          0.37666666666666665,
+          0.18655555555555556,
+          47
+        ]
+      }
+    }
+  },
+  "prompt_token_count_matches": 300,
+  "runs": {
+    "base": {
+      "approvals_on_defects": 0,
+      "case_f1_by_gold": {
+        "no_findings": 0.0,
+        "with_findings": 0.04769
+      },
+      "completion_tokens_total": 1443011,
+      "correct": 81,
+      "created_utc": "2026-12-13T13:44:30.934509+00:00",
+      "finding_counts": {
+        "gold": 282,
+        "matched_strict": 28,
+        "pred": 1637
+      },
+      "git_commit": "4cc26413ddb6ad802545517f2844df7749734a78",
+      "metrics": {
+        "all": {
+          "approvable_zero_findings": {
+            "answers": 300,
+            "count": 0,
+            "rate": 0.0
+          },
+          "cases": 300,
+          "false_approval": {
+            "answered_approvable": 0,
+            "gold_not_approvable": 200,
+            "rate": 0.0
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 300,
+          "strict_f1_case_mean": {
+            "mean": 0.031793,
+            "per_seed": [
+              0.031793
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.029182,
+            "per_seed": [
+              0.029182
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.27,
+            "per_seed": [
+              0.27
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.156977,
+            "per_seed": [
+              0.156977
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 0,
+              "gold": 100,
+              "precision": null,
+              "predicted": 0,
+              "recall": 0.0
+            },
+            "insufficient_information": {
+              "correct": 0,
+              "gold": 100,
+              "precision": 0.0,
+              "predicted": 1,
+              "recall": 0.0
+            },
+            "not_approvable": {
+              "correct": 81,
+              "gold": 100,
+              "precision": 0.331967,
+              "predicted": 244,
+              "recall": 0.81
+            }
+          }
+        },
+        "country:BR": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 0,
+            "rate": 0.0
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 0,
+            "gold_not_approvable": 100,
+            "rate": 0.0
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.003543,
+            "per_seed": [
+              0.003543
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.006104,
+            "per_seed": [
+              0.006104
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.226667,
+            "per_seed": [
+              0.226667
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.14346,
+            "per_seed": [
+              0.14346
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 0,
+              "gold": 50,
+              "precision": null,
+              "predicted": 0,
+              "recall": 0.0
+            },
+            "insufficient_information": {
+              "correct": 0,
+              "gold": 50,
+              "precision": null,
+              "predicted": 0,
+              "recall": 0.0
+            },
+            "not_approvable": {
+              "correct": 34,
+              "gold": 50,
+              "precision": 0.314815,
+              "predicted": 108,
+              "recall": 0.68
+            }
+          }
+        },
+        "country:US": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 0,
+            "rate": 0.0
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 0,
+            "gold_not_approvable": 100,
+            "rate": 0.0
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.060044,
+            "per_seed": [
+              0.060044
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.053419,
+            "per_seed": [
+              0.053419
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.313333,
+            "per_seed": [
+              0.313333
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.168459,
+            "per_seed": [
+              0.168459
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 0,
+              "gold": 50,
+              "precision": null,
+              "predicted": 0,
+              "recall": 0.0
+            },
+            "insufficient_information": {
+              "correct": 0,
+              "gold": 50,
+              "precision": 0.0,
+              "predicted": 1,
+              "recall": 0.0
+            },
+            "not_approvable": {
+              "correct": 47,
+              "gold": 50,
+              "precision": 0.345588,
+              "predicted": 136,
+              "recall": 0.94
+            }
+          }
+        }
+      },
+      "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "parsed": 245,
+      "predictions_sha256": "1c08702a84b1b4e7d58544f478c86972cbc862a3de3e4e51afc9a99bc756aa28",
+      "prompt_tokens_total": 11757194,
+      "rejections_on_clean": 82,
+      "report_sha256": "a79aac973dc2c4cdb5cdb04d6ce64b46999e95808fe58fe83c752163d67aa63e",
+      "revision": "a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
+      "scores_sha256": "a6760dd25c938edf87703b4776f17e3022c0810a3e8894344bf7f1ec0fd56a8f",
+      "strict_matches_by_type": {
+        "insufficient_information": {
+          "gold": 150,
+          "matched": 0
+        },
+        "internal_inconsistency": {
+          "gold": 66,
+          "matched": 8
+        },
+        "regulatory_violation": {
+          "gold": 66,
+          "matched": 20
+        }
+      },
+      "truncated": 40
+    },
+    "v6-a": {
+      "approvals_on_defects": 34,
+      "case_f1_by_gold": {
+        "no_findings": 0.46,
+        "with_findings": 0.094833
+      },
+      "completion_tokens_total": 75634,
+      "correct": 117,
+      "created_utc": "2026-12-13T21:22:40.365741+00:00",
+      "finding_counts": {
+        "gold": 282,
+        "matched_strict": 28,
+        "pred": 269
+      },
+      "git_commit": "f4e5ff3ae38ef499157e1e4202659673ae4960ae",
+      "metrics": {
+        "all": {
+          "approvable_zero_findings": {
+            "answers": 300,
+            "count": 114,
+            "rate": 0.38
+          },
+          "cases": 300,
+          "false_approval": {
+            "answered_approvable": 68,
+            "gold_not_approvable": 200,
+            "rate": 0.34
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 300,
+          "strict_f1_case_mean": {
+            "mean": 0.216556,
+            "per_seed": [
+              0.216556
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.101633,
+            "per_seed": [
+              0.101633
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.39,
+            "per_seed": [
+              0.39
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.390859,
+            "per_seed": [
+              0.390859
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 46,
+              "gold": 100,
+              "precision": 0.403509,
+              "predicted": 114,
+              "recall": 0.46
+            },
+            "insufficient_information": {
+              "correct": 31,
+              "gold": 100,
+              "precision": 0.378049,
+              "predicted": 82,
+              "recall": 0.31
+            },
+            "not_approvable": {
+              "correct": 40,
+              "gold": 100,
+              "precision": 0.40404,
+              "predicted": 99,
+              "recall": 0.4
+            }
+          }
+        },
+        "country:BR": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 56,
+            "rate": 0.373333
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 34,
+            "gold_not_approvable": 100,
+            "rate": 0.34
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.190444,
+            "per_seed": [
+              0.190444
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.071174,
+            "per_seed": [
+              0.071174
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.373333,
+            "per_seed": [
+              0.373333
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.371344,
+            "per_seed": [
+              0.371344
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 22,
+              "gold": 50,
+              "precision": 0.392857,
+              "predicted": 56,
+              "recall": 0.44
+            },
+            "insufficient_information": {
+              "correct": 12,
+              "gold": 50,
+              "precision": 0.324324,
+              "predicted": 37,
+              "recall": 0.24
+            },
+            "not_approvable": {
+              "correct": 22,
+              "gold": 50,
+              "precision": 0.407407,
+              "predicted": 54,
+              "recall": 0.44
+            }
+          }
+        },
+        "country:US": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 58,
+            "rate": 0.386667
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 34,
+            "gold_not_approvable": 100,
+            "rate": 0.34
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.242667,
+            "per_seed": [
+              0.242667
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.133333,
+            "per_seed": [
+              0.133333
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.406667,
+            "per_seed": [
+              0.406667
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.407797,
+            "per_seed": [
+              0.407797
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 24,
+              "gold": 50,
+              "precision": 0.413793,
+              "predicted": 58,
+              "recall": 0.48
+            },
+            "insufficient_information": {
+              "correct": 19,
+              "gold": 50,
+              "precision": 0.422222,
+              "predicted": 45,
+              "recall": 0.38
+            },
+            "not_approvable": {
+              "correct": 18,
+              "gold": 50,
+              "precision": 0.4,
+              "predicted": 45,
+              "recall": 0.36
+            }
+          }
+        }
+      },
+      "model": "mlemes/ft-nemotron-rl-v6-a",
+      "parsed": 295,
+      "predictions_sha256": "ba5d5ee1d8726a3c85dd377969c8cbd971454abe1de5b71348c97bcd5c6c1316",
+      "prompt_tokens_total": 11757194,
+      "rejections_on_clean": 26,
+      "report_sha256": "be88e668120ebdad8f3026bfcc04c0da0f20736d990eb520db52070c769ca9cb",
+      "revision": "31ab574ce1da223181bf1359fd5236cde29191cd",
+      "scores_sha256": "2a8b612e0399e8ee7488c928a7b2e1a35e77886bab00909043d6ff4c80d920b4",
+      "strict_matches_by_type": {
+        "insufficient_information": {
+          "gold": 150,
+          "matched": 12
+        },
+        "internal_inconsistency": {
+          "gold": 66,
+          "matched": 11
+        },
+        "regulatory_violation": {
+          "gold": 66,
+          "matched": 5
+        }
+      },
+      "truncated": 1
+    },
+    "v6-b": {
+      "approvals_on_defects": 36,
+      "case_f1_by_gold": {
+        "no_findings": 0.49,
+        "with_findings": 0.095255
+      },
+      "completion_tokens_total": 58565,
+      "correct": 122,
+      "created_utc": "2026-12-13T21:31:49.851134+00:00",
+      "finding_counts": {
+        "gold": 282,
+        "matched_strict": 28,
+        "pred": 278
+      },
+      "git_commit": "f4e5ff3ae38ef499157e1e4202659673ae4960ae",
+      "metrics": {
+        "all": {
+          "approvable_zero_findings": {
+            "answers": 300,
+            "count": 123,
+            "rate": 0.41
+          },
+          "cases": 300,
+          "false_approval": {
+            "answered_approvable": 74,
+            "gold_not_approvable": 200,
+            "rate": 0.37
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 300,
+          "strict_f1_case_mean": {
+            "mean": 0.226837,
+            "per_seed": [
+              0.226837
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.1,
+            "per_seed": [
+              0.1
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.406667,
+            "per_seed": [
+              0.406667
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.402098,
+            "per_seed": [
+              0.402098
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 49,
+              "gold": 100,
+              "precision": 0.398374,
+              "predicted": 123,
+              "recall": 0.49
+            },
+            "insufficient_information": {
+              "correct": 29,
+              "gold": 100,
+              "precision": 0.391892,
+              "predicted": 74,
+              "recall": 0.29
+            },
+            "not_approvable": {
+              "correct": 44,
+              "gold": 100,
+              "precision": 0.427184,
+              "predicted": 103,
+              "recall": 0.44
+            }
+          }
+        },
+        "country:BR": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 57,
+            "rate": 0.38
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 34,
+            "gold_not_approvable": 100,
+            "rate": 0.34
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.197778,
+            "per_seed": [
+              0.197778
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.057971,
+            "per_seed": [
+              0.057971
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.393333,
+            "per_seed": [
+              0.393333
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.385568,
+            "per_seed": [
+              0.385568
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 23,
+              "gold": 50,
+              "precision": 0.403509,
+              "predicted": 57,
+              "recall": 0.46
+            },
+            "insufficient_information": {
+              "correct": 12,
+              "gold": 50,
+              "precision": 0.342857,
+              "predicted": 35,
+              "recall": 0.24
+            },
+            "not_approvable": {
+              "correct": 24,
+              "gold": 50,
+              "precision": 0.413793,
+              "predicted": 58,
+              "recall": 0.48
+            }
+          }
+        },
+        "country:US": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 66,
+            "rate": 0.44
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 40,
+            "gold_not_approvable": 100,
+            "rate": 0.4
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.255895,
+            "per_seed": [
+              0.255895
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.140845,
+            "per_seed": [
+              0.140845
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.42,
+            "per_seed": [
+              0.42
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.417117,
+            "per_seed": [
+              0.417117
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 26,
+              "gold": 50,
+              "precision": 0.393939,
+              "predicted": 66,
+              "recall": 0.52
+            },
+            "insufficient_information": {
+              "correct": 17,
+              "gold": 50,
+              "precision": 0.435897,
+              "predicted": 39,
+              "recall": 0.34
+            },
+            "not_approvable": {
+              "correct": 20,
+              "gold": 50,
+              "precision": 0.444444,
+              "predicted": 45,
+              "recall": 0.4
+            }
+          }
+        }
+      },
+      "model": "mlemes/ft-nemotron-rl-v6-b",
+      "parsed": 300,
+      "predictions_sha256": "81db5d44e9ecd5dff811d20b5b870fd79c3073bd02cb38916ffe5db9337da6c8",
+      "prompt_tokens_total": 11757194,
+      "rejections_on_clean": 26,
+      "report_sha256": "e7067ea1c74d55c2b110260b939c8825243ad3ac9d81af767ce7866809b90f4e",
+      "revision": "5fe33dea4e156645770933c875bbdc390f5dbcfe",
+      "scores_sha256": "30ba03089b73da37e3d1dec7ff76daf20dc00e88035f795b9f8bbe0956774779",
+      "strict_matches_by_type": {
+        "insufficient_information": {
+          "gold": 150,
+          "matched": 13
+        },
+        "internal_inconsistency": {
+          "gold": 66,
+          "matched": 10
+        },
+        "regulatory_violation": {
+          "gold": 66,
+          "matched": 5
+        }
+      },
+      "truncated": 0
+    },
+    "v6-sft": {
+      "approvals_on_defects": 25,
+      "case_f1_by_gold": {
+        "no_findings": 0.35,
+        "with_findings": 0.104833
+      },
+      "completion_tokens_total": 71168,
+      "correct": 113,
+      "created_utc": "2026-12-13T10:00:55.573909+00:00",
+      "finding_counts": {
+        "gold": 282,
+        "matched_strict": 32,
+        "pred": 329
+      },
+      "git_commit": "949742f7641d3b9d72683cf645081bfeb2d6f556",
+      "metrics": {
+        "all": {
+          "approvable_zero_findings": {
+            "answers": 300,
+            "count": 82,
+            "rate": 0.273333
+          },
+          "cases": 300,
+          "false_approval": {
+            "answered_approvable": 47,
+            "gold_not_approvable": 200,
+            "rate": 0.235
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 300,
+          "strict_f1_case_mean": {
+            "mean": 0.186556,
+            "per_seed": [
+              0.186556
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.104746,
+            "per_seed": [
+              0.104746
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.376667,
+            "per_seed": [
+              0.376667
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.374841,
+            "per_seed": [
+              0.374841
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 35,
+              "gold": 100,
+              "precision": 0.426829,
+              "predicted": 82,
+              "recall": 0.35
+            },
+            "insufficient_information": {
+              "correct": 30,
+              "gold": 100,
+              "precision": 0.352941,
+              "predicted": 85,
+              "recall": 0.3
+            },
+            "not_approvable": {
+              "correct": 48,
+              "gold": 100,
+              "precision": 0.366412,
+              "predicted": 131,
+              "recall": 0.48
+            }
+          }
+        },
+        "country:BR": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 39,
+            "rate": 0.26
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 22,
+            "gold_not_approvable": 100,
+            "rate": 0.22
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.164222,
+            "per_seed": [
+              0.164222
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.083333,
+            "per_seed": [
+              0.083333
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.36,
+            "per_seed": [
+              0.36
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.350639,
+            "per_seed": [
+              0.350639
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 17,
+              "gold": 50,
+              "precision": 0.435897,
+              "predicted": 39,
+              "recall": 0.34
+            },
+            "insufficient_information": {
+              "correct": 10,
+              "gold": 50,
+              "precision": 0.263158,
+              "predicted": 38,
+              "recall": 0.2
+            },
+            "not_approvable": {
+              "correct": 27,
+              "gold": 50,
+              "precision": 0.375,
+              "predicted": 72,
+              "recall": 0.54
+            }
+          }
+        },
+        "country:US": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 43,
+            "rate": 0.286667
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 25,
+            "gold_not_approvable": 100,
+            "rate": 0.25
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.208889,
+            "per_seed": [
+              0.208889
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.12709,
+            "per_seed": [
+              0.12709
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.393333,
+            "per_seed": [
+              0.393333
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.39493,
+            "per_seed": [
+              0.39493
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 18,
+              "gold": 50,
+              "precision": 0.418605,
+              "predicted": 43,
+              "recall": 0.36
+            },
+            "insufficient_information": {
+              "correct": 20,
+              "gold": 50,
+              "precision": 0.425532,
+              "predicted": 47,
+              "recall": 0.4
+            },
+            "not_approvable": {
+              "correct": 21,
+              "gold": 50,
+              "precision": 0.355932,
+              "predicted": 59,
+              "recall": 0.42
+            }
+          }
+        }
+      },
+      "model": "mlemes/ft-nemotron-sft-v6",
+      "parsed": 298,
+      "predictions_sha256": "ec5876ff6ed552308ead08f4453234394f1579173bad08927faeb0d3f6172ae1",
+      "prompt_tokens_total": 11757194,
+      "rejections_on_clean": 35,
+      "report_sha256": "b26481eb7529b79a447c58d1c9ee40e620fa59134bd05f7acaaa6025c468cdc8",
+      "revision": "27560260780bf961b216a5d77dfd0e6d53f9961b",
+      "scores_sha256": "6a6ce8975e472fbccd45172e951870ed5917da1cf3e7670a09fea86031ba7499",
+      "strict_matches_by_type": {
+        "insufficient_information": {
+          "gold": 150,
+          "matched": 14
+        },
+        "internal_inconsistency": {
+          "gold": 66,
+          "matched": 12
+        },
+        "regulatory_violation": {
+          "gold": 66,
+          "matched": 6
+        }
+      },
+      "truncated": 0
+    }
+  },
+  "sampling": {
+    "max_tokens": 16384,
+    "temperature": 0.6,
+    "top_p": 0.95
+  },
+  "seed": 0,
+  "serving_image": "public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db",
+  "split": "validation"
+}
