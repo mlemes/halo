@@ -1,0 +1,94 @@
+{
+  "changed_groups": {
+    "BR": 0,
+    "US": 0
+  },
+  "comparison": {
+    "BR/4": {
+      "any_flags": 34,
+      "changed": 0,
+      "contrasts": 0,
+      "correct": 81,
+      "deductions": 0,
+      "groups": 48
+    },
+    "BR/8": {
+      "any_flags": 77,
+      "changed": 0,
+      "contrasts": 0,
+      "correct": 138,
+      "deductions": 0,
+      "groups": 48
+    },
+    "US/4": {
+      "any_flags": 6,
+      "changed": 0,
+      "contrasts": 0,
+      "correct": 65,
+      "deductions": 0,
+      "groups": 48
+    },
+    "US/8": {
+      "any_flags": 10,
+      "changed": 0,
+      "contrasts": 0,
+      "correct": 137,
+      "deductions": 0,
+      "groups": 48
+    },
+    "fill/4": {
+      "any_flags": 29,
+      "changed": 0,
+      "contrasts": 0,
+      "correct": 84,
+      "deductions": 0,
+      "groups": 74
+    },
+    "fill/8": {
+      "any_flags": 61,
+      "changed": 0,
+      "contrasts": 0,
+      "correct": 168,
+      "deductions": 0,
+      "groups": 74
+    },
+    "retained/4": {
+      "any_flags": 11,
+      "changed": 0,
+      "contrasts": 0,
+      "correct": 62,
+      "deductions": 0,
+      "groups": 22
+    },
+    "retained/8": {
+      "any_flags": 26,
+      "changed": 0,
+      "contrasts": 0,
+      "correct": 107,
+      "deductions": 0,
+      "groups": 22
+    }
+  },
+  "contrasts": {
+    "BR": 0,
+    "US": 0
+  },
+  "counts": {
+    "blank": 0,
+    "contradicted": 80,
+    "correct": 275,
+    "flagged": 87,
+    "penalized": 0,
+    "positive": 93,
+    "unhelpful": 26
+  },
+  "generation": "8bac85b755e4b92f198e",
+  "prompts_sha256": "058220705560fbbe39f3349c3376ba1383c42aa4d74508605548519a7a6c2242",
+  "receipts": 901,
+  "rollouts_sha256": "b3460ddcfc6e3271b2ada767a10849535c5bb86bcae207b7d21b538b6c029bc2",
+  "sampler_sha256": "a85c2288871af1cc8392d65eabc28325465680710875c89d731bbe553088ad14",
+  "unequal_reward_groups": {
+    "arm_a": 42,
+    "arm_b": 42
+  }
+}

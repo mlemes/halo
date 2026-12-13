@@ -91,7 +91,7 @@ def publish_pilot(out, arms, report):
     for arm, rows in zip(("arm_a", "arm_b"), selected, strict=True):
         pilot["unequal_reward_groups"][arm] = sum(len(set(row["rewards"])) > 1 for row in rows)
         pilot["paired_sha256"][arm] = _jsonl_digest({k: v for k, v in row.items() if k != "rewards"} for row in rows)
-    if publish_arms(out, *selected, pilot, group_size=4):
+    if publish_arms(out, selected[0], selected[1], pilot, group_size=4):
         raise ValueError("could not publish pilot")
     directory, generation = resolve_generation(out)
     return directory, generation, json.loads((directory / "report.json").read_text())
@@ -115,7 +115,7 @@ def memory_covered(pilot, planned, reloads):
     )
 
 
-def rendered_order(rows, report, config, tokenizer, eos):
+def rendered_order(rows, report, config, tokenizer, eos, *, group_size=4):
     from halo.trainers.grpo.offline.group_rows import tokenize_offline_grpo_rows
     from scripts.training.grpo.offline import render_offline_grpo_row
 
@@ -134,7 +134,7 @@ def rendered_order(rows, report, config, tokenizer, eos):
             eos_token_ids=eos,
         )
         if (
-            [len(x) for x in tokens["prompt_input_ids"]] != [group["prompt_tokens"]] * 4
+            [len(x) for x in tokens["prompt_input_ids"]] != [group["prompt_tokens"]] * group_size
             or [len(x) for x in tokens["completion_input_ids"]] != group["completion_tokens"]
             or max(group["completion_tokens"]) > config["max_completion_length"]
             or group["prompt_tokens"] > config["max_prompt_length"]
@@ -142,16 +142,16 @@ def rendered_order(rows, report, config, tokenizer, eos):
             raise ValueError("dropped group or changed token lengths")
         ids.extend(tokens["group_id"])
         identities.extend((group["case_id"], j, digest(ids_)) for j, ids_ in enumerate(tokens["completion_input_ids"]))
-    return sampler_digest(ids, identities, config)
+    return sampler_digest(ids, identities, config, group_size=group_size)
 
 
-def sampler_digest(ids, identities, config):
+def sampler_digest(ids, identities, config, *, group_size=4):
     from halo.trainers.grpo.offline.group_sampler import MultiGroupSampler
 
     n_groups = len(set(ids))
     order = [list(MultiGroupSampler(ids, rank, 8, seed=config["seed"])) for rank in range(8)]
     if sorted(i for rank in order for i in rank) != list(range(len(ids))) or any(
-        len(rank) != n_groups // 2 or len(rank) % 8 for rank in order
+        len(rank) != n_groups * group_size // 8 or len(rank) % 8 for rank in order
     ):
         raise ValueError("incomplete rank or update")
     return digest([[identities[i] for i in rank] for rank in order])
@@ -193,7 +193,7 @@ def diagnostics(cases, arm_a, arm_b, blind_secret, groups):
                     positives[arm] += int(value > 0)
                     unsupported[arm] += int(value > 0 and score["M"] == 0)
         changed[cell] += int(any(abs(x - y) > 1e-8 for x, y in zip(*adv, strict=True)))
-        pair = contrast(*adv, [s["correct"] for s in scores])
+        pair = contrast(adv[0], adv[1], [s["correct"] for s in scores])
         if pair:
             i, j, _ = pair
             key = digest([42, case["id"]])
@@ -298,7 +298,7 @@ def main():
     secret = args.blind_key.read_text()
     if len(secret) != 64:
         raise ValueError("invalid blind key")
-    result, items, key = diagnostics(cases, *arms, secret, report["groups"])
+    result, items, key = diagnostics(cases, arms[0], arms[1], secret, report["groups"])
     result["pilot_covers_memory"] = False
     if args.pilot_data and args.reloads:
         directory_pilot, pilot_id = resolve_generation(args.pilot_data)

@@ -291,6 +291,10 @@ def audited_specs(report, data_dir, generation, pilot):
     import audited_preflight  # noqa: PLC0415
     import audited_rl  # noqa: PLC0415
 
+    if report.get("recipe") == "v6-targeted-1":
+        import targeted_guard  # noqa: PLC0415
+
+        return targeted_guard.launch_specs(report, data_dir, generation, pilot, AUDITED_MODEL_DIR, DATA_DIR)
     if not generation or report["generation"] != generation or report.get("reward") != audited_rl.reward_spec():
         raise SystemExit("audited generation or reward pin mismatch")
     if report.get("train_sha256") != audited_rl.TRAIN_SHA256 or report.get("pool_sha256") != audited_rl.POOL_SHA256:
@@ -499,8 +503,13 @@ def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot:
     Path(config).write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
     train_attempt.write_generation(attempt, generation=resolved, groups=str(data_dir), export_digest=report["export_digest"])
     volume.commit()
+    runner = _run
+    if audited and report.get("recipe") == "v6-targeted-1":
+        from targeted_guard import monitored_train  # noqa: PLC0415
+
+        runner = monitored_train
     try:
-        _run(
+        runner(
             [
                 "torchrun",
                 f"--nproc_per_node={TRAIN_GPUS}",

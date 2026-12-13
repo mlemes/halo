@@ -1,5 +1,7 @@
 # Audited RL dataset
 
+The [targeted V6 scoring run](../../results/targeted-v6.md) used the two new policies. No reward changed. Its 96 × 8 dataset uses separate checks from the historical four-answer workflow below.
+
 **December 13 update.** [Live calibration](../../results/v6-white-circle.md) failed twice. The revised policies changed normalized advantages on four of 192 prompts. Only three Brazilian and zero US prompts qualified for comparison. The approved GPU estimate is $71 for both pilots and both full runs. No V6 RL GPU time was used.
 
 The [frozen answers](../../results/rl-v6-signal.md) rule out the planned full comparison. Even if the policy could flag any answer, Brazil could supply at most 12 of the required 16 comparisons. Neither V6 RL arm ran.

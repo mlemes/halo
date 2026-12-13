@@ -21,11 +21,11 @@ from fund_terms.results import signal_v6
 
 _PINNED_CODE = {
     "signal_v6.py": "6e7eab51613de981bde9e14f26650c4f651ab63f6433cceb424ec6832544a13e",
-    "audited_preflight.py": "73de1877d1e26c4b918550d1cdb03aa51579cc4c50e83dbbaa3323a4c68e7f20",
+    "audited_preflight.py": "b98fe5ff0277f639ac9866a2b35d3f070b32a611dff104296c0824a45c091bc5",
     "collect_rollouts.py": "1e0a2f6e876c6c61f3fb3a33b92e67e9a96087cb75621706725dd632b4baf0df",
     "audited_score.py": "454208b0f893f0fbaddd96ddbd517d7b69a2d085a73c5a75cd5e4ccef0adf8d3",
     "audited_wc.py": "7f76fd86925ef4613e78f0b7eb3d4e79d29a0e824308d1d2c7ba29c8c78bbd28",
-    "audited_rl.py": "17104a793867cf5546ef153abefda9c3278352e2cc67e6319b4162b94cc8ac6b",
+    "audited_rl.py": "3387f9553159fc0993a0de31cec9e56e25848caad38b2597eaa646c9dfd34d96",
     "citations.py": "391a38b8a1e708d25d031deee4990e2577aa12868148bdad2f65b0f92953dcaf",
     "task_score.py": "d01156df21051cf007510199565a4c1fa1829098231629aaa32148a040e72fea",
 }

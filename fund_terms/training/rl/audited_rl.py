@@ -11,6 +11,7 @@ import os
 import re
 import sys
 from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -178,7 +179,23 @@ def _checkpoint(model: str, revision: str, model_dir: Path, export_sha256: str) 
     check_export(export_sha256, model_dir)
 
 
-def _manifest(prompts: list[dict], model: str, revision: str, export_sha256: str) -> dict:
+def _validate_seeds(seeds: Sequence[int]) -> tuple[int, ...]:
+    """Return the ordered, nonempty sequence of distinct integer seeds as a tuple."""
+    if (
+        not isinstance(seeds, Sequence)
+        or isinstance(seeds, (bytes, bytearray))
+        or not seeds
+        or any(type(seed) is not int for seed in seeds)
+    ):
+        raise ValueError("expected a nonempty sequence of integer seeds")
+    if len(set(seeds)) != len(seeds):
+        raise ValueError("expected distinct rollout seeds")
+    return tuple(seeds)
+
+
+def _manifest(
+    prompts: list[dict], model: str, revision: str, export_sha256: str, seeds: Sequence[int] = SEEDS
+) -> dict:
     from collect_rollouts import THINKING_KWARGS  # noqa: PLC0415
 
     return {
@@ -189,7 +206,7 @@ def _manifest(prompts: list[dict], model: str, revision: str, export_sha256: str
         "model": model,
         "revision": revision,
         "export_digest": export_sha256,
-        "seeds": list(SEEDS),
+        "seeds": list(_validate_seeds(seeds)),
         "generation_limit": GENERATION_LIMIT,
         "temperature": TEMPERATURE,
         "top_p": TOP_P,
@@ -214,23 +231,29 @@ def _measure(measurer, prompt, finals, case_id) -> tuple[int, list[int]]:
     return prompt_tokens, completion_tokens
 
 
-def _validate_rollout(row: dict, expected: dict, model: str, revision: str) -> list[str]:
+def _validate_rollout(row: dict, expected: dict, model: str, revision: str, seeds: Sequence[int] = SEEDS) -> list[str]:
     case_id = expected["case_id"]
+    expected_seeds = list(_validate_seeds(seeds))
+    count = len(expected_seeds)
     if any(row.get(key) != value for key, value in expected.items()):
         raise ValueError(f"{case_id}: rollout case order or exact prompt differs")
     if row.get("model") != model or row.get("revision") != revision:
         raise ValueError(f"{case_id}: rollout model or revision differs from the checkpoint pin")
-    seeds = row.get("seeds")
-    if not isinstance(seeds, list) or seeds != list(SEEDS) or any(type(seed) is not int for seed in seeds):
-        raise ValueError(f"{case_id}: expected seeds {list(SEEDS)} in request order")
-    if row.get("finish_reasons") != ["stop"] * len(SEEDS):
-        raise ValueError(f"{case_id}: expected four stop finish reasons")
+    recorded_seeds = row.get("seeds")
+    if (
+        not isinstance(recorded_seeds, list)
+        or recorded_seeds != expected_seeds
+        or any(type(seed) is not int for seed in recorded_seeds)
+    ):
+        raise ValueError(f"{case_id}: expected seeds {expected_seeds} in request order")
+    if row.get("finish_reasons") != ["stop"] * count:
+        raise ValueError(f"{case_id}: expected {count} stop finish reasons")
     finals = row.get("completions")
-    if not isinstance(finals, list) or len(finals) != len(SEEDS) or any(not isinstance(text, str) for text in finals):
-        raise ValueError(f"{case_id}: expected four completion strings")
+    if not isinstance(finals, list) or len(finals) != count or any(not isinstance(text, str) for text in finals):
+        raise ValueError(f"{case_id}: expected {count} completion strings")
     if "usage" in row:
         usage = row["usage"]
-        if not isinstance(usage, list) or len(usage) != len(SEEDS):
+        if not isinstance(usage, list) or len(usage) != count:
             raise ValueError(f"{case_id}: usage must align with the completions")
         for entry in usage:
             if entry is None:
@@ -240,6 +263,18 @@ def _validate_rollout(row: dict, expected: dict, model: str, revision: str) -> l
             for field, cap in (("prompt_tokens", MAX_PROMPT_TOKENS), ("completion_tokens", MAX_COMPLETION_TOKENS)):
                 if field in entry and (type(entry[field]) is not int or not 0 <= entry[field] <= cap):
                     raise ValueError(f"{case_id}: invalid serving {field} or exceeds cap {cap}")
+    if "prompt_tokens" in row:
+        size = row["prompt_tokens"]
+        if type(size) is not int or not 0 <= size <= MAX_PROMPT_TOKENS:
+            raise ValueError(f"{case_id}: invalid measured prompt_tokens or exceeds cap {MAX_PROMPT_TOKENS}")
+    if "completion_tokens" in row:
+        sizes = row["completion_tokens"]
+        if (
+            not isinstance(sizes, list)
+            or len(sizes) != count
+            or any(type(size) is not int or not 0 <= size <= MAX_COMPLETION_TOKENS for size in sizes)
+        ):
+            raise ValueError(f"{case_id}: invalid measured completion_tokens or exceeds cap {MAX_COMPLETION_TOKENS}")
     return finals
 
 
@@ -253,11 +288,13 @@ def collect(
     export_sha256: str,
     measurer,
     concurrency: int = 1,
+    seeds: Sequence[int] = SEEDS,
 ) -> None:
     """Collect a validated ordered batch, writing the manifest only after the final row."""
     from collect_rollouts import collect_prompt  # noqa: PLC0415
 
     concurrency = _validate_concurrency(concurrency)
+    seeds = _validate_seeds(seeds)
     manifest_path = Path(f"{out}.manifest.json")
     if out.exists() or manifest_path.exists():
         raise FileExistsError(f"{out}: choose a fresh rollout output path")
@@ -272,7 +309,7 @@ def collect(
     for row in prompts:
         measure(row["prompt"], [], row["case_id"])
 
-    manifest = _manifest(prompts, model, revision, export_sha256)
+    manifest = _manifest(prompts, model, revision, export_sha256, seeds=seeds)
 
     cache = out.parent / (out.name + ".partial") / rollout_digest(manifest)
     cache.mkdir(parents=True, exist_ok=True)
@@ -282,21 +319,21 @@ def collect(
         if cached.exists():
             entries, _ = _parse_jsonl(cached)
             (sampled,) = entries
-            _validate_rollout(sampled, row, model, revision)
+            _validate_rollout(sampled, row, model, revision, seeds=seeds)
             return sampled
         sampled = collect_prompt(
             client,
             row["case_id"],
             row["prompt"],
             model=model,
-            group_size=len(SEEDS),
+            group_size=len(seeds),
             revision=revision,
-            seeds=SEEDS,
+            seeds=seeds,
             temperature=TEMPERATURE,
             top_p=TOP_P,
             max_tokens=GENERATION_LIMIT,
         )
-        finals = _validate_rollout(sampled, row, model, revision)
+        finals = _validate_rollout(sampled, row, model, revision, seeds=seeds)
         prompt_tokens, completion_tokens = measure(row["prompt"], finals, row["case_id"])
         sampled.update(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
         _write_jsonl(cached, [sampled])

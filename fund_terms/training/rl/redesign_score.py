@@ -5,7 +5,7 @@ import re
 import unicodedata
 
 from audited_score import MISSING, _action, _ids, _match, _match_marked, _normal, _parse
-from audited_wc import CONTEXT, DOCUMENT, RULE, digest
+from audited_wc import CONTEXT, DOCUMENT, RULE, digest, normalized_id
 from citations import valid_provision_id
 from redesign_wc import RULE_METADATA, printed_sections
 
@@ -320,7 +320,33 @@ def _match_variant(pred, alternate, rules, evidence, document, versions):
     return _match_marked(pred, alternate, rules, evidence, document)
 
 
-def task_score(prompt: str, gold: dict, answer: str, *, variants=None, quote_decisions=None) -> dict:
+def _visible_location(pred, passages):
+    """Check document citations against their actual text before comparing unmarked references."""
+    clause = normalized_id(pred["clause_id"])
+    cited = _ids(pred, "document_evidence_ids")
+    if clause not in passages or not cited or not cited <= passages.keys():
+        return False
+    if not pred["edit"]:
+        return True
+    # Adjacent cited passages may contain an edit that straddles a marker.
+    span = pred["edit"]["current_span"]
+    if span in passages[clause] and clause in cited:
+        return True
+    if clause not in cited:
+        return False
+    keys = list(passages)
+    start = keys.index(clause)
+    text = passages[clause]
+    for key in keys[start + 1 :]:
+        if key not in cited:
+            break
+        text += passages[key]
+        if 0 <= text.find(span) < len(passages[clause]):
+            return True
+    return False
+
+
+def task_score(prompt: str, gold: dict, answer: str, *, variants=None, quote_decisions=None, passages=None) -> dict:
     """Return audited fields and quote issues for the opt-in scorer.
 
     Variants are approved actions by reference identity. Quote decisions map
@@ -351,6 +377,8 @@ def task_score(prompt: str, gold: dict, answer: str, *, variants=None, quote_dec
     by_reference = list(_reference_variants(prompt, gold, variants or {}))
     best = {0: (0, 0, 0, 0)}
     for index, pred in enumerate(predictions):
+        if passages is not None and not _visible_location(pred, passages):
+            continue
         issues = _quote_issues(pred, index, document, versions, review_date)
         blocked = False
         for issue in issues:

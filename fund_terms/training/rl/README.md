@@ -1,5 +1,7 @@
 # RL stage: offline GRPO, two matched arms
 
+[Targeted 96 × 8 release](../../results/targeted-v6.md) · The two training files are identical. Keep V6 RL on hold.
+
 See the [visible evidence diagnostic](../../results/visible-v6.md) for the separate blocks 5–8 experiment and its stop decision.
 
 ## December 13 implementation plan
