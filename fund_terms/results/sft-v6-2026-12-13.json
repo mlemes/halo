@@ -1,0 +1,369 @@
+{
+  "attempt_dir": "/checkpoints/_attempts/audited-sft-01/20261213T083932Z-c871da97",
+  "attempt_id": "20261213T083932Z-c871da97",
+  "best_checkpoint": {
+    "best_checkpoint": "/checkpoints/audited-sft-01/20261213T083932Z-c871da97/checkpoint-29",
+    "best_eval_loss": 0.5559836030006409,
+    "best_step": 29,
+    "eval_loss_by_step": {
+      "16": 0.5760243535041809,
+      "24": 0.5577477216720581,
+      "29": 0.5559836030006409,
+      "8": 0.7067288756370544
+    },
+    "saved_steps": [
+      8,
+      16,
+      24,
+      29
+    ]
+  },
+  "command": "MODAL_PROFILE=yankaled FT_SFT_STAGED=1 modal run --detach fund_terms/training/sft/modal_app.py --stage train --audited --max-length 98304 --run-name audited-sft-01",
+  "completed": true,
+  "completed_global_step": 29,
+  "config": "/checkpoints/_attempts/audited-sft-01/20261213T083932Z-c871da97/config.yaml",
+  "config_sha256": "192d8c2db7f51fd752a4af075ef930b75157109a93bfed0b3ddca8bf2c09d2c5",
+  "data_rows": {
+    "train": 3486,
+    "validation": 300
+  },
+  "dataset_repo": "gambitech/fund-terms-review-sft-audited-3486",
+  "dataset_revision": "73f53b42554826c7451a8137bd59b792b331b747",
+  "eval_subset": null,
+  "export": {
+    "commit": "27560260780bf961b216a5d77dfd0e6d53f9961b",
+    "export_sha256": "72d07e7e632d6417d57f4734e4999291b133b0c82cd32e3b04f41a9b2a61715e",
+    "files": {
+      "chat_template.jinja": {
+        "sha": "58933db77d3099b4f78c55a38347a72e1ea05b97d6bd8f38775303dc0194e0a9",
+        "size": 9867
+      },
+      "config.json": {
+        "sha": "998f04739e8eb1b1baf12d4d71de8282cc87a7135cd952f5f80bf362cd83b538",
+        "size": 2353
+      },
+      "generation_config.json": {
+        "sha": "a00bcc793036d804b827722558698520ead8780be41ef2ca14bcba0fb5d2a8ba",
+        "size": 210
+      },
+      "model-00001-of-00013.safetensors": {
+        "sha": "6e6839aa940c8078e83ce7e1456c463df8a1cf526e65a056787bbb12c3b9bada",
+        "size": 4999129168
+      },
+      "model-00002-of-00013.safetensors": {
+        "sha": "4cebcf0507805f059e599cf42aa8b43604e76fc17b379311e8f66ee00a1bbeb0",
+        "size": 4990369616
+      },
+      "model-00003-of-00013.safetensors": {
+        "sha": "e13ec541459c3fb1842b04c996c50cf9bd35919e801b3812247f1766b31a8ce6",
+        "size": 4990369728
+      },
+      "model-00004-of-00013.safetensors": {
+        "sha": "ca24ae5601219dd62da8d2f55fad4108598387c668607701cdb5d436e25fc761",
+        "size": 4990370112
+      },
+      "model-00005-of-00013.safetensors": {
+        "sha": "aed39c09ea382eede5be84b7cc6131081221c5b7a1a200a1767dd5263ee1fae5",
+        "size": 4990370112
+      },
+      "model-00006-of-00013.safetensors": {
+        "sha": "a452493977a48150660eae6a226d561de921beb1362d94e9b469958383c9d880",
+        "size": 4990370112
+      },
+      "model-00007-of-00013.safetensors": {
+        "sha": "1d92197078b77cc5178ff3988d11ce6a91b92160cc7b9331b6c05f170a4dfa3c",
+        "size": 4990370112
+      },
+      "model-00008-of-00013.safetensors": {
+        "sha": "04af336369828b802240c466ed609b5cfed5c6fc8e78d23242a4927255f58fb8",
+        "size": 4990370120
+      },
+      "model-00009-of-00013.safetensors": {
+        "sha": "2ac4c965f5afafdbdf36f7a9de1351b642d75b5d1006550cbff3176d4e15d605",
+        "size": 4999659496
+      },
+      "model-00010-of-00013.safetensors": {
+        "sha": "01c4256297dbe192d679e1166704af794b1184b90cc2349011f795ec044b83f4",
+        "size": 4990370096
+      },
+      "model-00011-of-00013.safetensors": {
+        "sha": "b1924a01447b64628ec4bca036f8761fe879a437dbf47b1413aa3f43e5953055",
+        "size": 4990370096
+      },
+      "model-00012-of-00013.safetensors": {
+        "sha": "04ab2ab4f902c99f958098130ead6a31578f05548e2efe54a6af4a830b2208af",
+        "size": 4990370104
+      },
+      "model-00013-of-00013.safetensors": {
+        "sha": "f28dc8bbe23cc798147164a6be5303697351df0f7396a027b7696b653229df86",
+        "size": 3254200568
+      },
+      "model.safetensors.index.json": {
+        "sha": "58a89f45825ddcfc656b9b16e8e6c5123feb61b471d5bbcf73a07959641fb705",
+        "size": 588271
+      },
+      "tokenizer.json": {
+        "sha": "623c34567aebb18582765289fbe23d901c62704d6518d71866e0e58db892b5b7",
+        "size": 17077484
+      },
+      "tokenizer_config.json": {
+        "sha": "807be42c50a7263653d36b2189f35db308defb9809cf968eb658a31f2a37878f",
+        "size": 389
+      }
+    },
+    "repo": "mlemes/ft-nemotron-sft-v6"
+  },
+  "halo_version": "1.3.0",
+  "hardware": "8x B200",
+  "hf_dataset_sha256": {
+    "dataset_dict.json": "88b5b05fc757e76e7edc779db90e96cb6d76538b93165d6ce962a818801babf4",
+    "train/data-00000-of-00001.arrow": "63ba929e9aa86179adfbb546fa44a732dda75749bfffc0ba8490a091be4279ea",
+    "train/dataset_info.json": "bc7c0b8c610f6d31dd11c2973e65b8f9cce9e2b5592569e37d38fef5cabc11e3",
+    "train/state.json": "d48e1f5d9434fefa27802498dc4e4553c962f64739cfa640e2a57b44ab062f0e",
+    "validation/data-00000-of-00001.arrow": "118603dad4278b6724e5389dbb7470c9057665bc8f25019d0d2b6c0143e9b991",
+    "validation/dataset_info.json": "ae12c8cd90db6a81bc09ed861870c3dec9c612e505ad06b33284bdb07495ae1c",
+    "validation/state.json": "49eea749b6776f1d03eb7732994ab21dfc4ae2ca8695850ce44316235e068ba7"
+  },
+  "image": "public.ecr.aws/whitecircle/halo@sha256:828187917641e74394a435d907de31fb69a8d3d579dc8cf974fc009e16f4040c",
+  "image_digest": "unavailable",
+  "image_digest_reason": "the registry digest is not resolvable from inside the job; HALO_IMAGE is the tag it ran",
+  "max_length": 98304,
+  "memory_test": {
+    "attempt": "/checkpoints/memtest/20261213T082126Z-2a8da14f",
+    "peak_mem_mib_per_rank": {
+      "mib": [
+        144267,
+        138305,
+        139181,
+        147405,
+        141243,
+        139029,
+        141143,
+        143067
+      ]
+    },
+    "reload_seconds": 2.415275382999994,
+    "returncode": 0,
+    "sequence_width": {
+      "declared_max_length": 98304,
+      "longest_measured_tokens": 96708,
+      "observed": "unavailable",
+      "packed_row_width": 98304,
+      "processed_width_kind": "bound implied by the config (batch x packed row width); not an observed shape",
+      "processed_width_per_rank_bound": 98304,
+      "reason": "no processed batch's width is recorded: the packing collator flattens a rank's micro-batch to one [1, batch * seq_length] row and the loop logs attended tokens, so only the GPU run's memory number checks that the declared width was processed",
+      "rows_dropped_over_ceiling": 0
+    },
+    "total_wall_seconds": 941.062050628,
+    "train_wall_seconds": 930.2375124829999
+  },
+  "modal_apps": {
+    "memory": "ap-U6PWEQYZ8JALV5iXtMWUg2",
+    "sft": "ap-okYydJKDFTsOxktgCEPUOY",
+    "startup_error": "ap-MHVeYSTYgI7cKU7VrrLviA"
+  },
+  "modal_metered_USD": {
+    "memory": "18.25526490",
+    "sft": "60.77218152",
+    "startup_error": "0.26961748"
+  },
+  "model_revision": "a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
+  "output_dir": "/checkpoints/audited-sft-01/20261213T083932Z-c871da97",
+  "packed_rows": {
+    "train": 1796,
+    "validation": 157
+  },
+  "preparation_id": "25e0ba782b3043c0e425258d3afa6b7204288a65a47474949c091ff562dac47f",
+  "resume_from_checkpoint": "",
+  "resume_source": null,
+  "run_name": "audited-sft-01",
+  "run_root": "/checkpoints/audited-sft-01",
+  "scope": "Audited V6 supervised training. The image field pins the registry digest. The container could not independently resolve its digest.",
+  "seed": 42,
+  "source_revision": "73f53b42554826c7451a8137bd59b792b331b747",
+  "split_sha256": {
+    "train": "e35e0faa128a6b9cdba59f408f92a9aeb91ce8bb9b0fe34df05876a6fe8d1bba",
+    "validation": "6e11c608133ea0cd0cbd81e6f442f1577211b62ad9670ad31b190ef9068d0b27"
+  },
+  "started_utc": "2026-12-13T08:37:28Z",
+  "stopped_utc": "2026-12-13T09:39:37Z",
+  "trainer_loss_rounded": 0.6082,
+  "trainer_runtime_seconds_rounded": 3444,
+  "training_commit": "7e045674cc4348d28d7f77860ab2f5b15540c803",
+  "updates": [
+    {
+      "grad_norm": 1.105,
+      "learning_rate": 0.0,
+      "loss": 1.114,
+      "step": 1
+    },
+    {
+      "grad_norm": 1.078,
+      "learning_rate": 3.333e-05,
+      "loss": 1.084,
+      "step": 2
+    },
+    {
+      "grad_norm": 1.137,
+      "learning_rate": 6.667e-05,
+      "loss": 1.094,
+      "step": 3
+    },
+    {
+      "grad_norm": 0.8238,
+      "learning_rate": 0.0001,
+      "loss": 0.9804,
+      "step": 4
+    },
+    {
+      "grad_norm": 0.4582,
+      "learning_rate": 9.964e-05,
+      "loss": 0.8072,
+      "step": 5
+    },
+    {
+      "grad_norm": 0.3909,
+      "learning_rate": 9.855e-05,
+      "loss": 0.7751,
+      "step": 6
+    },
+    {
+      "grad_norm": 0.3136,
+      "learning_rate": 9.675e-05,
+      "loss": 0.7175,
+      "step": 7
+    },
+    {
+      "grad_norm": 0.3125,
+      "learning_rate": 9.427e-05,
+      "loss": 0.6869,
+      "step": 8
+    },
+    {
+      "grad_norm": 0.3026,
+      "learning_rate": 9.115e-05,
+      "loss": 0.6383,
+      "step": 9
+    },
+    {
+      "grad_norm": 0.2783,
+      "learning_rate": 8.743e-05,
+      "loss": 0.5932,
+      "step": 10
+    },
+    {
+      "grad_norm": 0.2684,
+      "learning_rate": 8.316e-05,
+      "loss": 0.565,
+      "step": 11
+    },
+    {
+      "grad_norm": 0.2704,
+      "learning_rate": 7.84e-05,
+      "loss": 0.629,
+      "step": 12
+    },
+    {
+      "grad_norm": 0.2246,
+      "learning_rate": 7.324e-05,
+      "loss": 0.5411,
+      "step": 13
+    },
+    {
+      "grad_norm": 0.1941,
+      "learning_rate": 6.773e-05,
+      "loss": 0.5017,
+      "step": 14
+    },
+    {
+      "grad_norm": 0.1827,
+      "learning_rate": 6.197e-05,
+      "loss": 0.4792,
+      "step": 15
+    },
+    {
+      "grad_norm": 0.1795,
+      "learning_rate": 5.603e-05,
+      "loss": 0.4883,
+      "step": 16
+    },
+    {
+      "grad_norm": 0.1758,
+      "learning_rate": 5e-05,
+      "loss": 0.498,
+      "step": 17
+    },
+    {
+      "grad_norm": 0.1678,
+      "learning_rate": 4.397e-05,
+      "loss": 0.4739,
+      "step": 18
+    },
+    {
+      "grad_norm": 0.1854,
+      "learning_rate": 3.803e-05,
+      "loss": 0.4856,
+      "step": 19
+    },
+    {
+      "grad_norm": 0.1702,
+      "learning_rate": 3.227e-05,
+      "loss": 0.4677,
+      "step": 20
+    },
+    {
+      "grad_norm": 0.1736,
+      "learning_rate": 2.676e-05,
+      "loss": 0.4703,
+      "step": 21
+    },
+    {
+      "grad_norm": 0.147,
+      "learning_rate": 2.16e-05,
+      "loss": 0.4543,
+      "step": 22
+    },
+    {
+      "grad_norm": 0.1567,
+      "learning_rate": 1.684e-05,
+      "loss": 0.4415,
+      "step": 23
+    },
+    {
+      "grad_norm": 0.1575,
+      "learning_rate": 1.257e-05,
+      "loss": 0.4416,
+      "step": 24
+    },
+    {
+      "grad_norm": 0.1763,
+      "learning_rate": 8.851e-06,
+      "loss": 0.461,
+      "step": 25
+    },
+    {
+      "grad_norm": 0.1477,
+      "learning_rate": 5.727e-06,
+      "loss": 0.4438,
+      "step": 26
+    },
+    {
+      "grad_norm": 0.1702,
+      "learning_rate": 3.249e-06,
+      "loss": 0.4362,
+      "step": 27
+    },
+    {
+      "grad_norm": 0.1679,
+      "learning_rate": 1.453e-06,
+      "loss": 0.4354,
+      "step": 28
+    },
+    {
+      "grad_norm": 0.3991,
+      "learning_rate": 3.646e-07,
+      "loss": 0.433,
+      "step": 29
+    }
+  ]
+}

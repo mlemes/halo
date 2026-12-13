@@ -10,6 +10,19 @@ Halo LoRA SFT of `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` (revision `
 | `push_checkpoint.py` | Uploads one checkpoint from the `ft-sft-checkpoints` volume to a private Hugging Face model repo, from a CPU container (the weights never pass through the local machine) |
 | `tests/` | Offline tests |
 
+## December 13 audited SFT result
+
+The 29 updates completed with finite loss and gradient norms. We selected [private checkpoint 29](https://huggingface.co/mlemes/ft-nemotron-sft-v6/tree/27560260780bf961b216a5d77dfd0e6d53f9961b) by the lowest validation loss. The 19 exported files match the private Hub revision. This measures fit to the validation answers. It does not measure verdict accuracy, finding quality or compliance.
+
+| Step | Validation loss |
+|---:|---:|
+| 8 | 0.706729 |
+| 16 | 0.576024 |
+| 24 | 0.557748 |
+| **29** | **0.555984** |
+
+The training app ran for 62 minutes 9 seconds including queue and startup. The trainer reported 3,444 seconds. Modal metered $60.77 for training, $18.26 for the successful memory check and $0.27 for a failed setup attempt. Sponsor credits covered these jobs. The costs exclude separate staging, storage, transfer, inference and evaluation. The [run record](../../results/sft-v6-2026-12-13.json) includes the exact command, base and data revisions, per-step values, GPU memory and export hashes.
+
 ## Audited dataset
 
 The audited memory test runs three updates, then saves and reloads. Historical runs keep four. Use `--source audited` to prepare the pinned `gambitech/fund-terms-review-sft-audited-3486` release. Preparation checks both release SHA-256 digests and measures every row with the pinned Lightning tokenizer. It copies all 3,486 training rows, including deliberate repeats, and all 300 validation rows in file order. A row over 98,304 tokens stops preparation. Omit `--limit` and leave `--eval-cases` unset or set it to zero.
