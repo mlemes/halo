@@ -14,6 +14,8 @@ The metric definitions and score card are specified in [SPEC.md](SPEC.md).
 
 ## Paired Brev evaluation
 
+When related filings are resampled together, the paired 95% bootstrap interval for the mean per-case strict F1 gain is **11.18 to 14.60 percentage points** across 234 fund families. The point estimate is 12.72 points. The case-level interval below resamples individual cases. Neither interval estimates uncertainty for pooled micro-F1.
+
 On December 8, 2026, V1 and SFT V2 completed the same 1,483 cases at seeds 0, 1 and 2. Each cell shows V1 → V2, averaged over seeds. Caps count responses that reached the 16,384-token output limit.
 
 | Cases | Responses per model | Verdict accuracy | Strict precision | Strict recall | Strict F1 | Caps |
@@ -32,6 +34,21 @@ The bootstrap resampled cases after averaging over their seeds. V2 gained 22.41 
 Both GPUs were released. Estimates use unrounded elapsed time at each provider’s rate. The full allocation includes setup. The inferred cost of scoring the frozen workload fell by 86.0%.
 
 Both runs used vLLM 0.32.0 in `public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db` with concurrency 32 and thinking off. Both checkpoints rendered all 1,483 prompts identically. The full-size run used the pinned merged checkpoint in the command below. When using a prestarted server, pass `--base-url` and the alias vLLM serves (`--served-model sft-v2` in the recorded run).
+
+### Finding and approval examples in the write-up
+
+The historical case IDs below use unique prefixes from `subsets/test-stratified-v1.txt`. Pair the final successful answers by case ID and seed in the original V1 and V2 evaluation. Use `fteval`'s last row per model, case and seed. The base run retried 896 failed requests. All 8,898 final answers have no outstanding request errors.
+
+For each country, order by seed and then full case ID. Show the first single-defect case where the base had no strict match, V2 correctly rejected the draft with exactly one strict match and the proposed source span exactly matched the reference. Also show the first single-finding information gap approved by V2. We chose the criteria after scoring. These examples describe the saved answers and may change on regeneration.
+
+| Country | Case prefix | Seed | What happened |
+|---|---|---:|---|
+| BR | `ef5a5ceb` | 0 | Correct source span, different investor class in the proposed repair. |
+| US | `ef5e1949` | 1 | Source span and proposed replacement both matched. |
+| BR | `de499c7d` | 0 | V2 approved despite a missing formation document. |
+| US | `2ebb2613` | 0 | V2 approved despite a missing appendix. |
+
+Count a false alarm when a clean case receives a rejection or information request. Keep unreadable verdicts separate. In the 111 clean case and seed pairs, V2 raised 18 alarms on 18 Brazilian responses and 60 on 93 US responses. Of the other 33 responses, 32 approved and one was unreadable. For adverse cases V2 approved 12 of 2,463 Brazilian and 42 of 1,875 US responses. See the paired report under `fund_terms/results/eval-v1-v2-report-v2metrics.json` in the private Halo checkout.
 
 ## Install
 
@@ -211,6 +228,8 @@ python3 -m pytest -q tests tests_acceptance
 An earlier harness benchmark used mock answers (1,570 cases × 3 seeds × 2 models, no network): `run` took 105 s at 1.9 GB peak memory, and `report` took 1.9 s. Answers equal to gold score 1.0 on every metric.
 
 ## V6 validation on December 13
+
+[Source quotation checks and verdict counts](../results/rl-v6-signal.md#checking-the-validation-answers) use the same validation answers.
 
 The supervised model correctly classified 113 of 300 validation cases. It incorrectly cleared 25 of 100 rejections and 22 of 100 cases with missing information. Only 35 of 100 clean cases were approved. There were two unparseable responses and no length cutoffs. This is a one-seed diagnostic. The V2 test used different labels, cases and class frequencies. Do not compare their percentages as a paired experiment.
 

@@ -169,3 +169,25 @@ python3 fund_terms/training/sft/retrain.py --out /tmp/fund-terms-v2
 The first command prints the effective configuration. The second prepares the data, trains and reports the checkpoint with the lowest finite validation loss. Add `--audited` and choose another output directory for V6. The measured V2 GPU run used the original Modal launcher. A GPU rerun of the standalone command remains pending.
 
 A weights-only restart reinitializes Adam moments. Treat resumed training as a separate attempt.
+
+## December 13 V2 data replay
+
+We ran the preparation command emitted by the submitted training wrapper at private Halo commit `6d869cbb9caba3aa378514f72f5bbee3015ba56c`. A CPU container used the Halo Hopper 1.3.0 image at `sha256:aaeab65bf047504335f83964f88e41575e0d7d4b7e3562392b68f297701425c5` with networking off. We staged the pinned Hub snapshot and base tokenizer beforehand, mounted the Hub cache read-only and used a writable datasets cache. This checks the inputs and the saved dataset. A Blackwell GPU retraining run and public downloads remain unverified.
+
+Run from the private Halo root with a new output directory.
+
+```bash
+python3 fund_terms/training/sft/retrain.py --out /tmp/v2 --dry-run
+python3 fund_terms/training/sft/prepare_data.py --source hf --eval-cases 300 \
+  --max-length 98304 --hf-revision 4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b \
+  --out /tmp/v2/prepared
+python3 -c 'from datasets import load_from_disk; print(load_from_disk("/tmp/v2/prepared/hf_dataset").num_rows)'
+```
+
+The saved dataset reopened with 8,714 training and 300 validation examples (183 BR and 117 US in validation). We excluded 203 training rows and 13 validation rows over the limit. The longest retained row used 98,296 tokens. The prepared JSONL hashes agreed across both local passes. The first pass reached the JSONL stage before a local cache permission error. The second passed all the way through the dataset reload.
+
+| Output | SHA-256 |
+|---|---|
+| Preparation ID | `bd0d7a47c46703384b10b3c039d3ce29c9b88625e3c6870a70ed795a9e43c7fc` |
+| Train JSONL | `c79878e99baa93c4914f222c7535716847e546bd6dccd232dd0bbd9de6bc7203` |
+| Validation JSONL | `4b7b1cb7a5cd367b3e295b62a91d110df616cb6134055b38b27194823baba4b3` |

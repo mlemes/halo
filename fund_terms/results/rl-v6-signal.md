@@ -6,6 +6,8 @@
 
 [Checkpoint 29](https://huggingface.co/mlemes/ft-nemotron-sft-v6/tree/27560260780bf961b216a5d77dfd0e6d53f9961b) got 113 of 300 verdicts right on audited validation at seed 0. Brazil had 54 of 150 correct and the US had 59 of 150. The model approved 47 of 200 cases that needed a rejection or a question. Strict finding F1 was 10.47% pooled across findings and 18.66% averaged over cases. Two responses failed parsing. See the [metrics](validation-v6-sft.json) and [evaluation command](../eval/README.md). V2 used different labels and splits. We kept the 300 out-of-time test cases sealed.
 
+[Check the source quotations and reproduce the confusion table](#checking-the-validation-answers).
+
 ## How much could the policy change?
 
 We sampled four answers per training prompt. Arm A scores the task. Arm B can subtract 0.20 once per answer, with a floor of zero. Four answers give 16 ways to apply the penalty. We considered every pattern necessary to decide whether any pattern could pass. For each pattern we used Halo's group normalization and checked for a change of at least 0.25 in the advantage gap between two correct-verdict answers. Even an erroneous flag on a clean approval was allowed in this upper bound.
@@ -55,3 +57,57 @@ python3 audited_rl.py collect --train "$TRAIN" --blocks 4 --model v6-sft \
 ```
 
 The first four blocks of the [prompt pool](https://huggingface.co/datasets/gambitech/fund-terms-review-rl-audited-384/tree/d92498432bad1536e8bd3b9936d0d47d76e37229) contain 32 prompts per country and verdict. Seeds 42–45, temperature 0.7, top-p 0.95, thinking disabled, 6,128 output tokens. Seed 45 reached the length limit for case `99d3852722dc6d211ac3d5031e03018ef771b4157cc8c6c86f611f9f372c5594-0`. We repeated that entire group with the same settings and verified the other 191 groups were unchanged. All 768 retained answers stopped naturally. Only one of four short same-seed probes reproduced the exact text. Use the frozen answers for exact comparisons.
+
+## Checking the validation answers
+
+For regulatory violations and internal inconsistencies, we checked whether the text to replace appeared in the filing. **103 of 188 defect findings** matched exactly. After normalizing Unicode, case and whitespace, 141 matched. All 132 reference edits matched exactly. Of the remaining 47, four lacked a source span and 43 supplied text we could not locate after normalization. This check measures whether a reviewer could locate the original text. It cannot tell us whether the proposed correction would work.
+
+| Reference verdict | Approved | Rejected | Asked for information | Unparsed |
+|---|---:|---:|---:|---:|
+| Approve | 35 | 35 | 29 | 1 |
+| Reject | 25 | 48 | 26 | 1 |
+| Need information | 22 | 48 | 30 | 0 |
+
+The evaluator matched all 282 reference findings when we scored the references against themselves. For every validation prompt, the training template started with the inference template followed by the target answer. Local prompt token counts matched reported server counts. These checks rule out a simple prompt-prefix mismatch on these inputs. They cannot verify that every training gradient or generated answer was correct.
+
+To repeat the checks from the private Halo root, set VALIDATION to the pinned validation JSONL, SCORES to the evaluator's `scores.jsonl` and TOKENIZER to the base tokenizer directory at revision `a9904d24bcc1d289a1950fa9d2b978c47cf903b9`. The December 13 [record](validation-v6-sft.json) pins both input hashes. The confusion table records a blank verdict when parsing fails.
+
+```bash
+PYTHONPATH=fund_terms/eval python3 - "$VALIDATION" "$SCORES" "$TOKENIZER" <<'PY'
+import json, re, sys, unicodedata
+from collections import Counter
+from fteval.matching import current_span, match_findings
+from transformers import AutoTokenizer
+
+def norm(s):
+    return ' '.join(unicodedata.normalize('NFKC', s).casefold().split())
+
+tok = AutoTokenizer.from_pretrained(sys.argv[3], local_files_only=True)
+scores = {s['case_id']: s for s in map(json.loads, open(sys.argv[2]))}
+confusion, counts = Counter(), Counter()
+for row in map(json.loads, open(sys.argv[1])):
+    s = scores.pop(row['id'])
+    m = row['messages']
+    u = m[0]['content']
+    _, doc = re.split(r'^\[DOCUMENTO?\]$', u, flags=re.M)
+    gold = json.loads(m[1]['content'])
+    assert gold['findings'] == s['gold_findings'] and gold['overall'] == s['gold_overall']
+    prefix = tok.apply_chat_template(m[:1], tokenize=False, add_generation_prompt=True, enable_thinking=False)
+    assert tok.apply_chat_template(m, tokenize=False).startswith(prefix + m[1]['content'])
+    assert len(tok(prefix, add_special_tokens=False)['input_ids']) == s['usage']['prompt_tokens']
+    confusion[s['gold_overall'], s['overall']] += 1
+    refs = gold['findings']
+    counts['references'] += len(refs)
+    counts['self_matches'] += len(match_findings(refs, refs, u)['strict'])
+    for side in ('gold', 'pred'):
+        for finding in s[side + '_findings']:
+            if finding['type'] in ('regulatory_violation', 'internal_inconsistency'):
+                text = current_span(finding) or ''
+                counts[side + '_missing'] += int(not text)
+                counts[side] += 1
+                counts[side + '_exact'] += int(bool(text) and text in doc)
+                counts[side + '_normalized'] += int(bool(norm(text)) and norm(text) in norm(doc))
+assert not scores and sum(confusion.values()) == 300
+print(confusion, counts)
+PY
+```
