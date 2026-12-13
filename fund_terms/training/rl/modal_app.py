@@ -60,6 +60,7 @@ VOLUME_NAME = "ft-rl"
 VOLUME_MOUNT = "/vol"
 # Where the Volume holds the V2 export and everything this app writes.
 MODEL_DIR = f"{VOLUME_MOUNT}/checkpoints/v2-export"
+AUDITED_MODEL_DIR = f"{VOLUME_MOUNT}/checkpoints/audited-export"
 DATA_DIR = f"{VOLUME_MOUNT}/rl"
 CASES_FILE = f"{DATA_DIR}/cases/train.jsonl"
 # The dataset release's own SHA256SUMS (copied from the pinned Hub snapshot, as sft/prepare_data.py verifies it); the
@@ -280,6 +281,33 @@ def groups_generation(groups_root: str) -> str:
     return str(build_groups.resolve_generation(groups_root)[0])
 
 
+def audited_config_digest(count):
+    import audited_preflight  # noqa: PLC0415
+
+    return audited_preflight.config_digest(count)
+
+
+def audited_specs(report, data_dir, generation, pilot):
+    import audited_preflight  # noqa: PLC0415
+    import audited_rl  # noqa: PLC0415
+
+    if not generation or report["generation"] != generation or report.get("reward") != audited_rl.reward_spec():
+        raise SystemExit("audited generation or reward pin mismatch")
+    if report.get("train_sha256") != audited_rl.TRAIN_SHA256 or report.get("pool_sha256") != audited_rl.POOL_SHA256:
+        raise SystemExit("audited training release differs")
+    checks = json.loads((Path(DATA_DIR) / "checks" / f"{generation}.json").read_text())
+    count = report["kept"]
+    if (checks["generation"] != generation or checks["updates_per_arm"] != count // 16
+            or not checks["sampler_sha256"] or checks["config_sha256"] != audited_config_digest(count)
+            or not sum(checks["changed_groups"].values())):
+        raise SystemExit("audited preflight failed or differs from the generation")
+    if (pilot and count != 48) or (not pilot and (count < 192 or checks["review_passed"] is not True)):
+        raise SystemExit("expected a 48-case pilot or at least four independently reviewed blocks")
+    if not pilot and checks.get("memory_verified") is not True:
+        raise SystemExit("memory check required for this generation")
+    return dict(zip(("a", "b"), audited_preflight.configs(AUDITED_MODEL_DIR, data_dir, DATA_DIR, count), strict=True))
+
+
 @app.function(
     image=halo_cpu_image,
     volumes={VOLUME_MOUNT: volume},
@@ -287,19 +315,20 @@ def groups_generation(groups_root: str) -> str:
     memory=CPU_CHECK_MEMORY,
 )
 def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", generation: str = "",
-               pilot: bool = False, memtest: bool = False) -> dict:
+               pilot: bool = False, memtest: bool = False, audited: bool = False) -> dict:
     """CPU-only Volume checks, outside the 8xB200 container: no GPU is requested.
 
     ``action='export'`` runs every check that needs the groups but no GPU before anything trains: it resolves the
     generation directory, pins ``generation`` when one is requested, runs the cheap JSON guards first (``verified``,
     the reward spec, the generation id, the configs' caps against the counted ``lengths``, the arm guard and
-    ``arm_guard.save_plan``), and only then hashes the ~60 GB V2 export against the groups' recorded export digest.
-    ``action='params'`` finds the newest checkpoint under the attempt's output directory, verifies it against the V2
-    export (``param_check.require_change``, or ``param_check.require_finite`` when ``memtest=True``) *before*
+    ``arm_guard.save_plan``), and only then hashes the selected export against the groups' recorded export digest.
+    ``action='params'`` finds the newest checkpoint under the attempt's output directory, verifies it against the starting
+    export (finite weights for a memory test, changed weights otherwise) *before*
     binding it in ``generation.json`` and committing the Volume. The local entrypoint calls both around ``train``.
     """
     volume.reload()  # a warm container's view predates the previous step's commit
     sys.path.insert(0, RL_DIR)
+    model_dir = AUDITED_MODEL_DIR if audited else MODEL_DIR
     if action == "export":
         import arm_guard
         import build_groups
@@ -312,7 +341,8 @@ def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", gen
             raise SystemExit(f"{target} resolves to generation {resolved}, not the requested {generation}")
         report = json.loads((data_dir / "report.json").read_text(encoding="utf-8"))
         train_attempt.require_verified(report)
-        if report.get("reward") != soft_reward.reward_spec():
+        drafts = audited_specs(report, data_dir, generation, pilot) if audited else None
+        if not audited and report.get("reward") != soft_reward.reward_spec():
             raise SystemExit(f"{data_dir}/report.json has a reward spec that differs from the current soft_reward settings")
         if report.get("generation") != resolved:
             raise SystemExit(f"{data_dir}/report.json is generation {report.get('generation')}, not {resolved}")
@@ -324,7 +354,9 @@ def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", gen
         plans = {}
         for one in arms:
             spec = yaml.safe_load((Path(RL_DIR) / "config" / f"grpo_arm_{one}.yaml").read_text(encoding="utf-8"))
-            if pilot:
+            if audited:
+                spec = drafts[one]
+            elif pilot:
                 spec = pilot_spec(spec)
             if not lengths or lengths.get("cap") != spec["max_prompt_length"]:
                 raise SystemExit(
@@ -367,7 +399,7 @@ def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", gen
                 )
             plans[one] = plan
         # Hash the ~60 GB export only after every cheap JSON, cap, arm_guard and save_plan check has passed.
-        collect_rollouts.check_export(report.get("export_digest"), MODEL_DIR)
+        collect_rollouts.check_export(report.get("export_digest"), model_dir)
         return {
             "generation": resolved,
             "export_digest": report.get("export_digest"),
@@ -383,9 +415,9 @@ def cpu_checks(action: str, target: str, label: str = "", arm: str = "both", gen
             raise SystemExit(f"no safetensors checkpoint under {target}: the parameter-change check cannot run")
         check_label = label or "checkpoint vs the V2 export"
         if memtest:
-            result = param_check.require_finite(MODEL_DIR, checkpoint, label=check_label)
+            result = param_check.require_finite(model_dir, checkpoint, label=check_label)
         else:
-            result = param_check.require_change(MODEL_DIR, checkpoint, label=check_label)
+            result = param_check.require_change(model_dir, checkpoint, label=check_label)
         train_attempt.bind_checkpoint(Path(target).parent, checkpoint)
         volume.commit()
         return {"checkpoint": str(checkpoint), **result}
@@ -418,7 +450,7 @@ def pilot_spec(spec: dict) -> dict:
     volumes={VOLUME_MOUNT: volume},
     timeout=24 * 3600,
 )
-def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot: bool = False, generation: str = "") -> str:
+def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot: bool = False, generation: str = "", audited: bool = False) -> str:
     """One offline-GRPO run for arm 'a' (V2 verdict-gated findings reward) or 'b' (V2 White Circle reward).
 
     ``groups`` is a generation directory (what the score step returned) or the groups root, whose ``CURRENT`` pointer
@@ -444,7 +476,9 @@ def train(arm: str, groups: str = DATA_DIR + "/groups/v2", tag: str = "", pilot:
     spec = yaml.safe_load(Path(config).read_text(encoding="utf-8"))
     report = json.loads((data_dir / "report.json").read_text(encoding="utf-8"))
     train_attempt.require_verified(report)
-    if report.get("reward") != soft_reward.reward_spec():
+    if audited:
+        spec = audited_specs(report, data_dir, generation, pilot)[arm]
+    elif report.get("reward") != soft_reward.reward_spec():
         raise SystemExit(f"{data_dir}/report.json has a reward spec that differs from the current soft_reward settings")
     if report.get("generation") != resolved:
         raise SystemExit(f"{data_dir}/report.json is generation {report.get('generation')}, not {resolved}")
@@ -497,6 +531,7 @@ def main(
     generation: str = "",
     rollouts_tag: str = "",
     case_ids: str = "",
+    audited: bool = False,
 ) -> None:
     """Run rollouts or train on the `ft-rl` Volume; `all` is refused because scoring is local.
 
@@ -518,6 +553,9 @@ def main(
     merge locally without dropping equal-reward groups, upload, and train with
     `--step train --arm a --pilot --memtest --tag memtest` (or `--arm both`).
     """
+    if audited and (step != "train" or not generation or arm != "both" or not tag or memtest):
+        raise SystemExit("audited training requires both arms, a generation and a fresh tag")
+    options = {"audited": True} if audited else {}
     if step not in ("rollouts", "score", "train", "all"):
         raise SystemExit(f"--step must be rollouts, score, train or all, got {step!r}")
     if step == "all":
@@ -550,11 +588,11 @@ def main(
     elif step == "train":
         generation_dir = groups_generation.remote(f"{DATA_DIR}/groups/{run_tag}")  # resolved once for every arm
     if step == "train":
-        print(cpu_checks.remote("export", generation_dir, generation=generation, arm=arm, pilot=pilot))  # before any GPU container starts
+        print(cpu_checks.remote("export", generation_dir, generation=generation, arm=arm, pilot=pilot, **options))  # noqa: T201
         for one in ("a", "b") if arm == "both" else (arm,):
-            output_dir = train.remote(one, generation_dir, run_tag, pilot, generation)
+            output_dir = train.remote(one, generation_dir, run_tag, pilot, generation, **options)
             print(output_dir)
-            print(cpu_checks.remote("params", output_dir, label=f"arm {one} vs the V2 export", memtest=memtest))
+            print(cpu_checks.remote("params", output_dir, label=f"arm {one} vs the starting export", memtest=memtest, **options))  # noqa: T201
 
 
 if __name__ == "__main__":

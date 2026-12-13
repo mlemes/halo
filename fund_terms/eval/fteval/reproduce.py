@@ -134,6 +134,7 @@ def main(argv=None):
     ap.add_argument("--adapter-repo"); ap.add_argument("--adapter-revision"); ap.add_argument("--adapter-path")
     ap.add_argument("--dataset", default=DATASET, help="local path or hf://datasets/REPO@REVISION/PATH")
     ap.add_argument("--cases", default=str(SUBSET), help="case-ID file (its dataset_sha256 header is checked), or 'all' for every case, e.g. fresh items")
+    ap.add_argument("--finding-schema", choices=("audited_v1",), help="audited finding types; requires an explicit non-legacy --dataset and --cases all")
     ap.add_argument("--seeds", default="0,1,2")
     ap.add_argument("--temperature", type=float, default=0.6); ap.add_argument("--top-p", type=float, default=0.95)
     ap.add_argument("--max-tokens", type=int, default=16384)
@@ -148,6 +149,11 @@ def main(argv=None):
     ap.add_argument("--allow-dataset-mismatch", action="store_true")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and the server command; start nothing")
     args = ap.parse_args(argv)
+    if args.finding_schema == "audited_v1":
+        if not args.dataset or args.dataset == DATASET:
+            raise ValueError("--finding-schema audited_v1 requires an explicit --dataset, not the legacy default data")
+        if args.cases != "all":
+            raise ValueError("--finding-schema audited_v1 requires --cases all (fresh items)")
 
     out = pathlib.Path(args.out).resolve(); cfg = out / "config"
     adapter = adapter_path(args)
@@ -164,6 +170,7 @@ def main(argv=None):
     if args.dry_run:
         print("server:", "(none, using " + base_url + ")" if server is None else shlex.join(server))
         print("dataset:", args.dataset); print("cases:", args.cases); print("served model:", served)
+        print("finding schema:", args.finding_schema or "legacy")  # noqa: T201
         return 0
 
     dataset = resolve_dataset(args.dataset)
@@ -174,11 +181,14 @@ def main(argv=None):
             raise ValueError(f"dataset SHA-256 {got} does not match the case file header {want}")
     cfg.mkdir(parents=True, exist_ok=True)
     previous = {f: (cfg / f).read_bytes() if (cfg / f).exists() else None for f in ("eval.yaml", "models.yaml")}
-    (cfg / "eval.yaml").write_text(yaml.safe_dump({
+    settings = {
         "dataset": str(dataset), "filter": {"case_ids": str(pathlib.Path(args.cases).resolve())} if args.cases != "all" else {},
         "seeds": [int(s) for s in args.seeds.split(",")],
         "sampling": {"temperature": args.temperature, "top_p": args.top_p, "max_tokens": args.max_tokens},
-        "concurrency": args.concurrency, "baseline": "base", "bootstrap": {"samples": 1000, "seed": 1234}}, sort_keys=False))
+        "concurrency": args.concurrency, "baseline": "base", "bootstrap": {"samples": 1000, "seed": 1234}}
+    if args.finding_schema:
+        settings["finding_schema"] = args.finding_schema
+    (cfg / "eval.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
     models_file = cfg / "models.yaml"
     models = (yaml.safe_load(models_file.read_text()) or {}).get("models", {}) if models_file.exists() else {}
     # An entry from an earlier call keeps what this call does not set (chat_template_kwargs, null meaning "omit", and

@@ -1,5 +1,5 @@
 # Official comparison: the frozen stratified test subset (subsets/README in select_test_subset.py).
-dataset: /mnt/hdd1/fund-casegen/dataset/test.jsonl
+dataset: /tmp/fund-terms/test.jsonl  # download the pinned test split first
 limit: null
 filter: {case_ids: ../subsets/test-stratified-v1.txt, country: null, slice: null}
 seeds: [0, 1, 2]

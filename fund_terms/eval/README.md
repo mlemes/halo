@@ -2,7 +2,7 @@
 
 `fteval` evaluates one or more versions of the Fund Terms Review model on the case dataset and writes a full report: the score card, results per slice, paired comparisons against a baseline and the results of each partner service. A version is any entry in `models.yaml`. It can be the base checkpoint, a LoRA adapter, a merged checkpoint or a hosted model.
 
-The partner services follow the [candidate plan](../SUBMISSION.md):
+The partner services follow the [candidate plan](../../competition/SUBMISSION.md):
 
 | Partner | Role in the evaluation |
 |---|---|
@@ -10,7 +10,7 @@ The partner services follow the [candidate plan](../SUBMISSION.md):
 | OpenRouter + Baseten | LLM judge for edit and question acceptability (score card rows T8 and T9): DeepSeek V4.1 Flash through OpenRouter, routed only to Baseten so the Baseten key added under OpenRouter BYOK pays from Baseten Model API credits |
 | White Circle | Policy scoring of each answer through `whitehalo run score-offline-grpo` (score card row G3) |
 
-The metric definitions and score card come from the [evaluation metrics review](../../../docs/research/2026-review-fund-terms-eval-metrics.md). The exact contract is in [SPEC.md](SPEC.md).
+The metric definitions and score card are specified in [SPEC.md](SPEC.md).
 
 ## Paired Brev evaluation
 
@@ -69,14 +69,46 @@ Tested locally on 2026-12-06 with `--server-cmd` running Nemotron 3 Nano 4B on l
 
 ## Fresh items
 
-The case generator is `dataset/casegen-pipeline/` (see its README). To make new test items of the same kind:
+Use `fund_terms/dataset/casegen-pipeline` for the historical V2 task. Its README lists the required inputs. The pinned source edition is `828d2a033cdf0311509d8e307fda8c81b135394424b0937c2023476e961ea480`. Convert the 1,000 BR and 1,000 US Parquet rows into JSON lines, preserving every field including Markdown. Verify each Markdown digest against the UTF-8 text. Stage the filing metadata and dated rule inputs separately. The source inventory and `rule-inputs.sha256` are in the pipeline directory.
 
-1. Add the new filings (Markdown plus metadata) to the generator's `inputs/release/` and run `python3 -m casegen.splits`. Filings with review dates in the out-of-time window go to `test_oot`.
-2. `python3 -m casegen.run_generation --split test_oot --only new_filings.txt` (needs `OPENROUTER_API_KEY`; the original run cost about $0.034 per filing). `--dry-run` writes the requests without calling the API.
-3. `python3 -m casegen.validate`, then `python3 -m casegen.assemble`. This writes `out/dataset/test.jsonl` with the same reviewer prompt and answer format.
-4. Score it: `python3 -m fteval reproduce --name base --dataset out/dataset/test.jsonl --cases all --out runs/fresh`, then the same with the adapter.
+Check the original metadata before appending new filings. Each new item needs a distinct source hash, a fund ID and a filing date. Add the hashes to a file called `new_filings.txt`, one per line. Run the split builder on the combined input so it can detect historical families and templates. Use an empty output directory for each attempt. From the pipeline directory run the following commands, setting `CASEGEN_INPUTS` to your staging directory.
 
-Tested locally: the generator's dry run for 2 test filings (requests written, no API calls), and `--cases all` in the test suite.
+```bash
+set -eu
+export CASEGEN_OUT="$(mktemp -d)"
+pins="$PWD/rule-inputs.sha256"
+(cd "$CASEGEN_INPUTS" && sha256sum -c "$pins")
+# Append new filings and their metadata to the staged copy here.
+python3 -m casegen.rules
+python3 -m casegen.splits
+python3 -m casegen.fresh --historical historical-sources.txt --only new_filings.txt
+python3 -m casegen.run_generation --split test_oot --only new_filings.txt --dry-run
+```
+
+The dry run stages requests without sending them. For authorized generation, rerun the last command without `--dry-run` using the generator credentials. Then run the checks below. A rejected or missing source stops the comparison.
+
+```bash
+python3 -m casegen.validate
+python3 -m casegen.assemble
+python3 -m casegen.fresh --historical historical-sources.txt --only new_filings.txt --assembled
+cd ../../eval
+python3 -m fteval reproduce --name base --dataset "$CASEGEN_OUT/dataset/test.jsonl" --cases all --out "$CASEGEN_OUT/paired"
+python3 -m fteval reproduce --name sft-v2 --model gambitech/ft-nemotron-sft-v2 --revision c6cc4ff219bfa910c69b5f3478759f41f63679c9 --dataset "$CASEGEN_OUT/dataset/test.jsonl" --cases all --out "$CASEGEN_OUT/paired"
+```
+
+The offline rehearsal rebuilt eight rulesets, split the original source inventory plus one synthetic US filing and emitted a single generation request without calling a model. It provides no fresh accuracy estimate.
+
+## Audited three-type evaluation
+
+The historical scorer expects `conflict`. For the separate three-type release, use `--finding-schema audited_v1 --cases all`. Both launchers support a pinned full model. Use the release below only after validation has selected the checkpoints. The example prints the command without fetching test labels or starting inference.
+
+```bash
+python3 -m fteval reproduce --name base --finding-schema audited_v1 --cases all \
+  --dataset hf://datasets/gambitech/fund-terms-review-strict-oot-audited-300@0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl \
+  --seeds 0,1,2 --out /tmp/ft-v6-test --dry-run
+```
+
+For validation, use `hf://datasets/gambitech/fund-terms-review-sft-audited-3486@73f53b42554826c7451a8137bd59b792b331b747/validation.jsonl`, seed 0 and a separate output directory. T1 and T2 show per-case F1 and recall, matching the paired test. The pooled metrics remain in the slice tables.
 
 ## 1. Add a model version
 

@@ -43,12 +43,16 @@ def calculate(rows):
       "clean_case_false_alarm_rate":div(sum(r["pred"] > 0 for r in clean),len(clean),0.0), "edit_length_ratio":statistics.median(ratios) if ratios else None,
       "invalid_findings":sum(r["invalid_findings"] for r in rows),"errors":sum(r["error"] for r in rows),
       "truncated_rate":div(sum(bool(r.get("truncated")) for r in rows),n,0.0)}
+    for name in ("regulatory_violation", "internal_inconsistency"):
+        if rows and "gold_type_"+name in rows[0]:
+            vals["recall_"+name+"_strict"] = div(sum(r["matched_type_"+name] for r in rows),
+                                                 sum(r["gold_type_"+name] for r in rows), 0.0)
     return vals
 
 
 def aggregate(by_seed):
     out={}
-    for metric in METRICS:
+    for metric in [*METRICS, *(k for k in (by_seed[0] if by_seed else {}) if k.startswith("recall_") and k not in METRICS)]:
         values=[x[metric] for x in by_seed if x[metric] is not None]
         out[metric]={"mean":statistics.mean(values) if values else None,"std":statistics.stdev(values) if len(values)>1 else (0.0 if values else None),"per_seed":[x[metric] for x in by_seed]}
     return out
@@ -120,7 +124,7 @@ def majority_class_rows(rows):
     """The score rows a pseudo-model that always answers not_approvable with no findings would have produced:
     scored by the same functions as a real model, so its F1 is computed, not assumed."""
     return [{**r,"overall":"not_approvable","pred":0,"matched_strict":0,"matched_lenient":0,
-             "matched_type_conflict":0,"matched_type_insufficient_information":0,"pred_findings":[],
+             **{key:0 for key in r if key.startswith("matched_type_")},"pred_findings":[],
              "parsed":True} for r in rows]
 
 

@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 import yaml
 
 from . import __version__
-from .matching import match_findings, parse_answer, provisions, provision_id
+from .matching import AUDITED_DEFECTS, DEFECTS, match_findings, parse_answer, provisions, provision_id
 from .metrics import (METRICS, PRIMARY_FINDING_METRIC, aggregate, bootstrap, breakdown, calculate, case_strict_f1,
                       cluster_draws, clustered_ci, macro_f1_delta_ci, macro_f1_of_pairs, majority_class_rows, mean_std,
                       slice_rows)
@@ -43,22 +43,29 @@ def load_yaml(path):
     with open(path, encoding="utf-8") as f: return yaml.safe_load(f) or {}
 
 
-def clean_row(case, prediction, model, seed):
+def clean_row(case, prediction, model, seed, *, audited=False):
     gold=json.loads(case["messages"][1]["content"]); prompt=case["messages"][0]["content"]
-    overall,pred,invalid=parse_answer(prediction.get("raw")); gf=gold["findings"]
+    overall,pred,invalid=parse_answer(prediction.get("raw"), audited=audited)
+    gf=gold["findings"]
     matches=match_findings(pred,gf,prompt)
-    mt={t:sum(gf[gi]["type"]==t for gi,pi in matches["strict"]) for t in ("conflict","insufficient_information")}
-    gt={t:sum(f.get("type")==t for f in gf) for t in ("conflict","insufficient_information")}
+    mt={t:sum(gf[gi]["type"]==t for gi,pi in matches["strict"]) for t in (*DEFECTS,"insufficient_information")}
+    gt={t:sum(f.get("type")==t for f in gf) for t in (*DEFECTS,"insufficient_information")}
+    extras = {}
+    if audited:
+        for prefix, counts in (("gold", gt), ("matched", mt)):
+            counts["conflict"] = sum(counts[t] for t in AUDITED_DEFECTS)
+            extras.update({f"{prefix}_type_{t}": counts[t] for t in AUDITED_DEFECTS})
     ids=[provision_id(i) for f in pred for i in (f.get("provision_ids",[]) if isinstance(f.get("provision_ids",[]),list) else [])]
     prompt_ids=set(__import__('re').findall(r"\[([^\]]+)\]",prompt))
     ratios=[]
     for gi,pi in matches["strict"]:
-        if gf[gi].get("type")=="conflict":
+        if gf[gi].get("type") in DEFECTS:
             ge=gf[gi].get("edit"); pe=pred[pi].get("edit")
             if isinstance(ge,dict) and isinstance(pe,dict) and ge.get("current_span"):
                 current=pe.get("current_span")
-                if current: ratios.append(len(pe.get("replacement_span") or "")/len(current))
-    return {"model":model,"case_id":case["id"],"seed":seed,"country":case["country"],"slice":case["slice"],"version_label":case["version_label"],"gold":len(gf),"pred":len(pred),"matched_strict":len(matches["strict"]),"matched_lenient":len(matches["lenient"]),"gold_overall":gold["overall"],"overall":overall,"parsed":overall is not None,"invalid_findings":invalid,"error":prediction.get("raw") is None,"provision_occurrences":len(ids),"provision_exists":sum("["+i+"]" in prompt for i in ids),"gold_type_conflict":gt["conflict"],"gold_type_insufficient_information":gt["insufficient_information"],"matched_type_conflict":mt["conflict"],"matched_type_insufficient_information":mt["insufficient_information"],"edit_ratios":ratios,"finish_reason":prediction.get("finish_reason"),"truncated":prediction.get("finish_reason")=="length","reasoning_chars":prediction.get("reasoning_chars"),"raw":prediction.get("raw"),"usage":prediction.get("usage"),"latency_s":prediction.get("latency_s"),"gold_findings":gf,"pred_findings":pred}
+                if isinstance(current,str) and current and isinstance(pe.get("replacement_span"),str):
+                    ratios.append(len(pe["replacement_span"])/len(current))
+    return {"model":model,"case_id":case["id"],"seed":seed,"country":case["country"],"slice":case["slice"],"version_label":case["version_label"],"gold":len(gf),"pred":len(pred),"matched_strict":len(matches["strict"]),"matched_lenient":len(matches["lenient"]),"gold_overall":gold["overall"],"overall":overall,"parsed":overall is not None,"invalid_findings":invalid,"error":prediction.get("raw") is None,"provision_occurrences":len(ids),"provision_exists":sum("["+i+"]" in prompt for i in ids),"gold_type_conflict":gt["conflict"],"gold_type_insufficient_information":gt["insufficient_information"],"matched_type_conflict":mt["conflict"],"matched_type_insufficient_information":mt["insufficient_information"],"edit_ratios":ratios,"finish_reason":prediction.get("finish_reason"),"truncated":prediction.get("finish_reason")=="length","reasoning_chars":prediction.get("reasoning_chars"),"raw":prediction.get("raw"),"usage":prediction.get("usage"),"latency_s":prediction.get("latency_s"),"gold_findings":gf,"pred_findings":pred,**extras}
 
 
 # SFT trains the answer straight after an empty <think></think>, and the RL collector serves with thinking off. With
@@ -532,6 +539,11 @@ def summarize(run_dir):
         report["scorecard"].append({"id":ident,"metric":metric,"gate":gate,"status":"N/A","statuses":{},"values":values})
     for row in report["scorecard"]:
         metric=row["metric"]
+        if row["id"] in ("T1", "T2"):
+            # Display the same case-weighted quantity as the paired test, including parse failures.
+            row["aggregation"]="per_case"
+            row["values"]={m:statistics.mean(case_value(m,cid,metric) for cid in case_ids)
+                           if report["models"][m]["complete"] and case_ids else None for m in models}
         for model in models:
             if model==baseline or not baseline: continue
             v=row["values"].get(model); status="N/A"
@@ -559,7 +571,7 @@ def summarize(run_dir):
         md.append(f"- {m}: {spec.get('hf_repo','—')}@{spec.get('revision') or '—'}; adapter {spec.get('adapter_repo') or '—'}@{spec.get('adapter_revision') or '—'}; thinking mode {', '.join(report['models'][m].get('thinking_modes') or ['—'])}; rows {'complete' if done else 'INCOMPLETE, '+str(report['models'][m]['missing_rows'])+' (case, seed) rows missing, metrics unavailable'}")
     md += ["", "## Scorecard", "", "| ID | Metric | "+" | ".join(m+" value | "+m+" status" for m in models)+" |", "|---|---|"+"|".join(["---:|---"]*len(models))+"|"]
     for row in report["scorecard"]:
-        cells=[row["id"],row["metric"]]
+        cells=[row["id"],row["metric"]+(" (per case)" if row.get("aggregation")=="per_case" else "")]
         for m in models: cells += ["—" if row["values"].get(m) is None else str(row["values"][m]), row["statuses"].get(m,"N/A")]
         md.append("| "+" | ".join(cells)+" |")
     md += ["", "## Slice metrics", ""]
@@ -677,6 +689,14 @@ def prepare(args):
             cases.append(c)
     if keep is not None and found!=keep: raise ValueError(f"case_ids: {len(keep-found)} IDs not found in the dataset")
     if ec.get("limit") is not None: cases=cases[:int(ec["limit"])]
+    schema=ec.get("finding_schema")
+    if schema not in (None,"audited_v1"):
+        raise ValueError(f"unknown finding schema: {schema}")
+    defects=AUDITED_DEFECTS if schema else ("conflict",)
+    for case in cases:
+        gold=json.loads(case["messages"][1]["content"])
+        if any(f.get("type") not in (*defects,"insufficient_information") for f in gold["findings"]):
+            raise ValueError(f"{case['id']}: reference types disagree with finding schema {schema or 'legacy'}")
     seeds=ec.get("seeds",[0]); out=pathlib.Path(args.out).resolve()
     identity=run_identity(ec,cases,seeds,judge_identities(ec))
     model_ids={n:model_identity(specs[n],ec.get("sampling",{}),models_path) for n in names}
@@ -727,7 +747,8 @@ def run(args):
                     f.write(json.dumps(record,ensure_ascii=False)+"\n"); f.flush()
             pred_by_key[key]=record; existing.add(key)
         if key not in scored:
-            score=clean_row(case,pred,name,seed); score["prediction_sha256"]=prediction_digest(record)
+            score=clean_row(case,pred,name,seed,audited=ec.get("finding_schema")=="audited_v1")
+            score["prediction_sha256"]=prediction_digest(record)
             with append_lock:
                 with open(out/"scores.jsonl","a",encoding="utf-8") as f:
                     f.write(json.dumps(score,ensure_ascii=False)+"\n"); f.flush()
@@ -764,7 +785,7 @@ def judge_requests(row, prompt):
     for gi,pi in match_findings(row["pred_findings"],row["gold_findings"],prompt)["strict"]:
         gold=row["gold_findings"][gi]; pred=row["pred_findings"][pi]
         typ=gold.get("type")
-        if typ=="conflict":
+        if typ in DEFECTS:
             ge=gold.get("edit") or {}; pe=pred.get("edit") or {}
             field="edit_acceptability"
             fix=lambda e:("replace \"%s\" with \"%s\"" % (e.get("current_span",""),e.get("replacement_span")) if e.get("replacement_span") else "delete \"%s\"" % e.get("current_span",""))

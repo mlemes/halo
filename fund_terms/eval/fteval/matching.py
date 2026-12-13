@@ -3,7 +3,12 @@ import re
 import unicodedata
 
 
-def parse_answer(raw):
+AUDITED_DEFECTS = ("regulatory_violation", "internal_inconsistency")
+DEFECTS = ("conflict", *AUDITED_DEFECTS)
+
+
+def parse_answer(raw, *, audited=False):
+    allowed = (*AUDITED_DEFECTS, "insufficient_information") if audited else ("conflict", "insufficient_information")
     if not isinstance(raw, str):
         return None, [], 0
     text = re.sub(r"<think>.*?</think>", "", raw, flags=re.S | re.I)
@@ -23,11 +28,11 @@ def parse_answer(raw):
                 obj = json.loads(text[a:b + 1])
             except (ValueError, TypeError):
                 pass
-    if not isinstance(obj, dict) or obj.get("overall") not in {"approvable", "not_approvable", "insufficient_information"} or not isinstance(obj.get("findings"), list):
+    if not isinstance(obj, dict) or obj.get("overall") not in ("approvable", "not_approvable", "insufficient_information") or not isinstance(obj.get("findings"), list):
         return None, [], 0
     findings, invalid = [], 0
     for f in obj["findings"]:
-        if not isinstance(f, dict) or f.get("type") not in {"conflict", "insufficient_information"}:
+        if not isinstance(f, dict) or f.get("type") not in allowed:
             invalid += 1
         else:
             findings.append(f)
@@ -69,12 +74,12 @@ def match_findings(pred, gold, prompt):
             for pi, p in enumerate(pred):
                 if p.get("type") != g.get("type"):
                     continue
-                sim = span_sim(current_span(p), current_span(g)) if g.get("type") == "conflict" else 0.0
+                sim = span_sim(current_span(p), current_span(g)) if g.get("type") in DEFECTS else 0.0
                 overlap = provisions(p) & provisions(g)
                 # A finding may cite no provision (an internal contradiction, or a missing fact
                 # that no rule covers); two such findings agree on provisions.
                 agree = bool(overlap) or (not provisions(p) and not provisions(g))
-                compatible = (bool(current_span(p)) and bool(current_span(g)) and sim >= .5) if g.get("type") == "conflict" else agree
+                compatible = (bool(current_span(p)) and bool(current_span(g)) and sim >= .5) if g.get("type") in DEFECTS else agree
                 if compatible and (level == "lenient" or (agree and provisions(p) <= ids)):
                     pairs.append((-sim, -len(overlap), gi, pi))
         pairs.sort()

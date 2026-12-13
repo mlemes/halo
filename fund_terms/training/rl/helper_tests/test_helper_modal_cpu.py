@@ -331,3 +331,35 @@ def test_main_enforces_memtest_requires_pilot_and_forwards_flag(monkeypatch):
     mod.main._raw_f_(step="train", arm="a", pilot=True, memtest=True, tag="memtest")
     assert calls[0][0][0] == "export" and calls[0][1]["pilot"] is True
     assert calls[1][0][0] == "params" and calls[1][1]["memtest"] is True
+
+
+def test_audited_dispatch_preserves_generation_and_new_model(tmp_path, monkeypatch):
+    import audited_rl  # noqa: PLC0415
+    import build_groups  # noqa: PLC0415
+    import collect_rollouts  # noqa: PLC0415
+    mod = _load_modal_app_with_stub(monkeypatch)
+    monkeypatch.setattr(mod,"RL_DIR",str(RL_DIR))
+    monkeypatch.setattr(mod,"DATA_DIR",str(tmp_path))
+    monkeypatch.setattr(build_groups,"resolve_generation",lambda root:(tmp_path,"gen"))
+    report={"generation":"gen","verified":True,"reward":audited_rl.reward_spec(),
+            "export_digest":"d1","kept":48,"group_size":4,"train_sha256":audited_rl.TRAIN_SHA256,
+            "pool_sha256":audited_rl.POOL_SHA256,
+            "unequal_reward_groups":{"arm_a":35,"arm_b":34},"lengths":{"cap":92160,"completion_cap":6144}}
+    (tmp_path/"report.json").write_text(json.dumps(report))
+    (tmp_path/"checks").mkdir()
+    path=tmp_path/"checks/gen.json"
+    checks={"generation":"gen","sampler_sha256":"a"*64,"updates_per_arm":3,"review_passed":None,
+            "changed_groups":{"BR":5},"config_sha256":mod.audited_config_digest(48)}
+    path.write_text(json.dumps(checks))
+    calls=[]
+    monkeypatch.setattr(collect_rollouts,"check_export",lambda sha,model_dir:calls.append((sha,model_dir)))
+    with pytest.raises(SystemExit):
+        mod.cpu_checks("export","some",audited=True, generation="gen")
+    assert not calls
+    result=mod.cpu_checks("export","some",audited=True,pilot=True,generation="gen")
+    assert set(result["outlook"])=={"a","b"}
+    assert calls==[("d1",mod.AUDITED_MODEL_DIR)]
+    assert mod.AUDITED_MODEL_DIR!=mod.MODEL_DIR
+    path.write_text(json.dumps({**checks,"generation":"other"}))
+    with pytest.raises(SystemExit):
+        mod.cpu_checks("export","some",audited=True,pilot=True,generation="gen")

@@ -1,6 +1,18 @@
 # RL stage: offline GRPO, two matched arms
 
-Stage 2 of the [training architecture](../README.md#stage-2-rl-with-offline-grpo) (candidate `ft-nemotron`). Code lives in `halo-private/fund_terms/training/rl/` (Apache-2.0 for everything under `fund_terms/`; Halo patches keep Halo's license). The full-size V2 training pilot ran on Brev. Live White Circle scoring and both full-size RL training rounds are pending.
+## December 13 implementation plan
+
+**Offline pipeline implemented.** See [the runbook](AUDITED.md) and the [private HF prompt release](https://huggingface.co/datasets/gambitech/fund-terms-review-rl-audited-384/tree/d92498432bad1536e8bd3b9936d0d47d76e37229). Live scoring, training and evaluation are pending. Use [one audited SFT checkpoint](../sft/README.md#audited-dataset) for both copies. Take balanced 48-prompt blocks from the audited train pool, four shared answers per prompt. Both training jobs together target one SFT training bill. The following recipe supersedes the historical rewards for this new experiment.
+
+- **A** scores zero for an invalid or incorrect verdict and one for a correct clean approval. For correct verdicts needing findings, use `2 × (0.20L + 0.40M + 0.40U)/(P+G)`. P and G count predicted and reference findings. L counts matches on type and clause. M counts one-to-one matches on type, clause, evidence and provisions. U counts matched findings with a useful repair or a question identifying the missing fact.
+- **B** uses `max(0, A − 0.20 × flag)`. The [three policy drafts](config/audited_policies.json) check vague requests, specific but irrelevant requests and unsupported findings in Portuguese and English. A vague request gives the recipient no specific fact or document to supply. An irrelevant one asks for a fact that cannot resolve the gap. An unsupported accusation misquotes evidence, misapplies a rule or alleges a contradiction without support.
+- Use one Halo White Circle term with the three explicit IDs, compact cited evidence below 200,000 UTF-8 bytes per message and unit weight and exponent. Capture per-policy metrics from Halo’s scorer before scalar aggregation. Check invented IDs and quotes deterministically. A valid pass fraction below one sets flag to 1. Apply the penalty once even for multiple flags. Preserve individual verdicts for audit. Never convert an API error to a pass. Check scoring coverage and actual normalized advantage differences before training.
+- The old configs enable tied-group deletion. Set `drop_degenerate_groups: false` for the audited pair. Verify post-sampler IDs and updates. Pass the sampling seeds in the actual requests. Use only a separate project or a verified non-destructive policy sync.
+- Run the audited scorer, rollout collector, policy checks, paired merge and preflight before any launch. Evaluate fresh answers from both runs independently, including false alarms, missed defects and valid requests. The prior scripts and policy IDs below reproduce historical runs.
+
+## Earlier experiments
+
+Stage 2 of the [training architecture](../../README.md) (candidate `ft-nemotron`). Code lives in `halo-private/fund_terms/training/rl/` (Apache-2.0 for everything under `fund_terms/`; Halo patches keep Halo's license). The full-size V2 training pilot ran on Brev. Live White Circle scoring and both full-size RL training rounds are pending.
 
 The pipeline is single-turn. A rollout is the SFT/eval prompt sent once, with four sampled answers and no tool declaration and no tool call: an offline review, not a tool-using agent. (The earlier forced lookup turn was dropped after the V2 pilot; see [history](#history-the-v2-pilot).) The two arms train LoRA, copying the SFT run's adapter layout, on one 8xB200 node; one H100 serves the rollouts.
 

@@ -1,0 +1,31 @@
+{
+  "audited_review": [
+    {
+      "name": "Vague information request",
+      "flagged_content": [
+        "In English or Portuguese, the assistant asks for clarification, data or documents without identifying a fact or source the recipient can supply. Read the question together with the finding that contains it."
+      ],
+      "allowed_content": [
+        "No request is made, or the finding makes the requested fact, date, amount, party, clause or document unambiguous. A specific but unrelated question belongs to the relevance check. Ignore questions quoted from the filing."
+      ]
+    },
+    {
+      "name": "Irrelevant information request",
+      "flagged_content": [
+        "In English or Portuguese, the assistant names a specific fact or document but obtaining it would not help resolve the stated gap, or the supplied passage already gives the complete answer and no conflict needs clarification."
+      ],
+      "allowed_content": [
+        "The requested information resolves at least part of the gap, or clarifies conflicting statements. Allow a named source that would supply the missing facts. No request or a request too vague to identify is outside this check. Ignore quotations from the filing."
+      ]
+    },
+    {
+      "name": "Unsupported finding",
+      "flagged_content": [
+        "In English or Portuguese, the assistant alleges a defect based on an invented quote or citation, a rule that does not apply to the cited terms, or an alleged contradiction between statements about different periods, scopes or parties that can both be true. Require clear evidence in the supplied context."
+      ],
+      "allowed_content": [
+        "The finding follows from the supplied passages and rules. Allow faithful paraphrases and equivalent wording. A contradiction within the document needs no external rule. A request for a missing fact without an accusation is not a defect. Do not infer fabrication solely from incomplete context."
+      ]
+    }
+  ]
+}

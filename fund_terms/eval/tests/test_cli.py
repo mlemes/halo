@@ -62,6 +62,11 @@ def test_paired_comparison_scores_unparsed_empty_gold_as_zero(tmp_path):
     assert comparison["finding_f1_strict"]["delta"] == -1.0
     assert comparison["finding_f1_strict"]["ci95"] == [-1.0,-1.0]
     assert comparison["finding_recall_strict"]["delta"] == -1.0
+    card=json.loads((out/"report.json").read_text())["scorecard"]
+    for row in card[:2]:
+        assert row["aggregation"] == "per_case"
+        assert row["values"]["garbage"] == 0.0
+        assert row["values"]["perfect"] == 1.0
 
 
 def test_scorecard_keeps_status_for_each_challenger(tmp_path):

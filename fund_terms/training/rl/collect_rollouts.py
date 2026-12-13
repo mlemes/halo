@@ -123,13 +123,13 @@ def _body(client, payload: dict) -> dict:
     return response.json()
 
 
-def _served_message(reply: dict, case: dict, turn: str) -> dict:
+def _served_message(reply: dict, case_id: str, turn: str) -> dict:
     """The served message, refusing one that carries reasoning: the training render would drop it."""
     message = reply["choices"][0]["message"]
     for key in ("reasoning", "reasoning_content"):
         if message.get(key):
             raise RuntimeError(
-                f"case {case.get('id')}: the {turn} turn returned {key}, so served and trained histories differ"
+                f"case {case_id}: the {turn} turn returned {key}, so served and trained histories differ"
             )
     return message
 
@@ -243,6 +243,82 @@ def _verify_existing_rows(manifest_path: Path, out_path: Path) -> None:
         manifest_path.write_text(json.dumps(pending, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def collect_prompt(
+    client,
+    case_id: str,
+    prompt: list[dict],
+    *,
+    model: str,
+    group_size: int = 4,
+    temperature: float = 1.0,
+    max_tokens: int = 6144,
+    top_p: float = 1.0,
+    seeds: tuple[int, ...] | None = None,
+    revision: str | None = None,
+) -> dict:
+    """Sample the one user turn once per request. Seeded calls require a complete, identified response."""
+    if seeds is not None and (len(seeds) != group_size or any(type(seed) is not int for seed in seeds) or not revision):
+        raise ValueError("seeded collection requires one integer seed per response and a checkpoint revision")
+    completions, finish_reasons, usage = [], [], []
+    for index in range(group_size):
+        payload = {
+            "model": model,
+            "messages": [dict(prompt[0])],
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_tokens": max_tokens,
+            "n": 1,
+            "chat_template_kwargs": dict(THINKING_KWARGS),
+        }
+        if seeds is not None:
+            payload["seed"] = seeds[index]
+        sampled = _body(client, payload)
+        if seeds is not None:
+            if not isinstance(sampled, dict):
+                raise ValueError(f"case {case_id}, seed {seeds[index]}: expected a response object")
+            if (
+                sampled.get("model") != model
+                or sampled.get("revision", revision) != revision
+                or ("seed" in sampled and (type(sampled["seed"]) is not int or sampled["seed"] != seeds[index]))
+            ):
+                raise ValueError(f"case {case_id}, seed {seeds[index]}: response model, revision or seed mismatch")
+            choices = sampled.get("choices")
+            if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+                raise ValueError(f"case {case_id}, seed {seeds[index]}: expected exactly one choice")
+            if not isinstance(choices[0].get("message"), dict):
+                raise ValueError(f"case {case_id}, seed {seeds[index]}: expected an assistant message")
+        sampled_message = _served_message(sampled, case_id, "final")
+        finish = sampled["choices"][0].get("finish_reason")
+        completion = sampled_message.get("content")
+        if seeds is None:
+            completion = completion or ""
+        elif (
+            finish != "stop"
+            or not isinstance(completion, str)
+            or sampled_message.get("role") != "assistant"
+            or any(sampled_message.get(key) for key in ("tool_calls", "function_call", "refusal"))
+        ):
+            raise ValueError(f"case {case_id}, seed {seeds[index]}: expected a complete assistant text, got finish {finish!r}")
+        if "<think>" in completion:
+            raise RuntimeError(f"case {case_id}: the final turn returned an inline <think> block")
+        completions.append(completion)
+        finish_reasons.append(finish)
+        usage.append(sampled.get("usage"))
+    row = {
+        "case_id": case_id,
+        "prompt": prompt,
+        "completions": completions,
+        "finish_reasons": finish_reasons,
+        "model": model,
+        "chat_template_kwargs": dict(THINKING_KWARGS),
+    }
+    if seeds is not None:
+        row.update(seeds=list(seeds), revision=revision)
+    if any(entry is not None for entry in usage):
+        row["usage"] = usage
+    return row
+
+
 def collect_case(
     client,
     case: dict,
@@ -253,45 +329,18 @@ def collect_case(
     max_tokens: int = 6144,
     top_p: float = 1.0,
 ) -> dict:
-    """``group_size`` single-turn answers to the case prompt, each its own request, so each is its own sample.
-
-    The messages are exactly the one-message prompt the SFT run and the eval send, and no request carries `tools` or
-    `tool_choice`: the model answers the review directly. `usage` is recorded only when the server reports it, one
-    entry per completion, aligned with `completions`."""
-    prompt = [{"role": "user", "content": case_prompt(case)}]
-    completions, finish_reasons, usage = [], [], []
-    for _ in range(group_size):
-        sampled = _body(
-            client,
-            {
-                "model": model,
-                "messages": [dict(prompt[0])],
-                "temperature": temperature,
-                "top_p": top_p,
-                "max_tokens": max_tokens,
-                "n": 1,
-                "chat_template_kwargs": dict(THINKING_KWARGS),
-            },
-        )
-        sampled_message = _served_message(sampled, case, "final")
-        completion = sampled_message.get("content") or ""
-        if "<think>" in completion:
-            raise RuntimeError(f"case {case.get('id')}: the final turn returned an inline <think> block")
-        completions.append(completion)
-        finish_reasons.append(sampled["choices"][0].get("finish_reason"))
-        usage.append(sampled.get("usage"))
-    row = {
-        "case_id": case.get("id"),
-        "stratum": stratum(case),
-        "prompt": prompt,
-        "completions": completions,
-        "finish_reasons": finish_reasons,
-        "model": model,
-        "chat_template_kwargs": dict(THINKING_KWARGS),
-    }
-    if any(entry is not None for entry in usage):
-        row["usage"] = usage
-    return row
+    """Collect a legacy case with its historical stratum metadata."""
+    row = collect_prompt(
+        client,
+        case.get("id"),
+        [{"role": "user", "content": case_prompt(case)}],
+        model=model,
+        group_size=group_size,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        top_p=top_p,
+    )
+    return {"case_id": row.pop("case_id"), "stratum": stratum(case), **row}
 
 
 def run(
