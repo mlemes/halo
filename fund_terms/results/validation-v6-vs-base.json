@@ -1,0 +1,526 @@
+{
+  "bootstrap": {
+    "samples": 1000,
+    "seed": 1234
+  },
+  "comparisons": {
+    "finding_f1_strict": {
+      "ci95": [
+        0.114869,
+        0.19869
+      ],
+      "ci95_fund_family": [
+        0.120425,
+        0.191996
+      ],
+      "delta": 0.154762,
+      "fund_family_clusters": 21
+    },
+    "finding_recall_strict": {
+      "ci95": [
+        0.088875,
+        0.180569
+      ],
+      "ci95_fund_family": [
+        0.089431,
+        0.18166
+      ],
+      "delta": 0.133333,
+      "fund_family_clusters": 21
+    },
+    "verdict_accuracy": {
+      "ci95": [
+        0.04325,
+        0.17675
+      ],
+      "ci95_fund_family": [
+        0.032652,
+        0.184505
+      ],
+      "delta": 0.106667,
+      "fund_family_clusters": 21
+    },
+    "verdict_macro_f1": {
+      "ci95": [
+        0.162859,
+        0.281107
+      ],
+      "ci95_fund_family": [
+        0.162037,
+        0.268183
+      ],
+      "delta": 0.217865,
+      "fund_family_clusters": 21
+    }
+  },
+  "config_sha256": "44f4ff0aefa0553bfc5024577cccecfeacd4b44d703c6c25d10b438097aee787",
+  "dataset": "gambitech/fund-terms-review-sft-audited-3486",
+  "dataset_revision": "73f53b42554826c7451a8137bd59b792b331b747",
+  "dataset_sha256": "6e11c608133ea0cd0cbd81e6f442f1577211b62ad9670ad31b190ef9068d0b27",
+  "fteval_version": "0.1.0",
+  "hardware": "1x NVIDIA H100 PCIe, 81559 MiB Brev",
+  "paired_verdict_counts": {
+    "base_only": 44,
+    "both": 37,
+    "neither": 143,
+    "sft_only": 76
+  },
+  "prompt_token_count_matches": 300,
+  "report_sha256": "f18a41c71a5354bac1918605db5d11479daa81258ed326756901d9512a545dd6",
+  "runs": {
+    "base": {
+      "case_f1_by_gold": {
+        "no_findings": 0.0,
+        "with_findings": 0.04769
+      },
+      "completion_tokens_total": 1443011,
+      "correct": 81,
+      "created_utc": "2026-12-13T13:44:30.934509+00:00",
+      "finding_counts": {
+        "gold": 282,
+        "matched_strict": 28,
+        "pred": 1637
+      },
+      "git_commit": "4cc26413ddb6ad802545517f2844df7749734a78",
+      "metrics": {
+        "all": {
+          "approvable_zero_findings": {
+            "answers": 300,
+            "count": 0,
+            "rate": 0.0
+          },
+          "cases": 300,
+          "false_approval": {
+            "answered_approvable": 0,
+            "gold_not_approvable": 200,
+            "rate": 0.0
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 300,
+          "strict_f1_case_mean": {
+            "mean": 0.031793,
+            "per_seed": [
+              0.031793
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.029182,
+            "per_seed": [
+              0.029182
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.27,
+            "per_seed": [
+              0.27
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.156977,
+            "per_seed": [
+              0.156977
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 0,
+              "gold": 100,
+              "precision": null,
+              "predicted": 0,
+              "recall": 0.0
+            },
+            "insufficient_information": {
+              "correct": 0,
+              "gold": 100,
+              "precision": 0.0,
+              "predicted": 1,
+              "recall": 0.0
+            },
+            "not_approvable": {
+              "correct": 81,
+              "gold": 100,
+              "precision": 0.331967,
+              "predicted": 244,
+              "recall": 0.81
+            }
+          }
+        },
+        "country:BR": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 0,
+            "rate": 0.0
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 0,
+            "gold_not_approvable": 100,
+            "rate": 0.0
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.003543,
+            "per_seed": [
+              0.003543
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.006104,
+            "per_seed": [
+              0.006104
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.226667,
+            "per_seed": [
+              0.226667
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.14346,
+            "per_seed": [
+              0.14346
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 0,
+              "gold": 50,
+              "precision": null,
+              "predicted": 0,
+              "recall": 0.0
+            },
+            "insufficient_information": {
+              "correct": 0,
+              "gold": 50,
+              "precision": null,
+              "predicted": 0,
+              "recall": 0.0
+            },
+            "not_approvable": {
+              "correct": 34,
+              "gold": 50,
+              "precision": 0.314815,
+              "predicted": 108,
+              "recall": 0.68
+            }
+          }
+        },
+        "country:US": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 0,
+            "rate": 0.0
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 0,
+            "gold_not_approvable": 100,
+            "rate": 0.0
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.060044,
+            "per_seed": [
+              0.060044
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.053419,
+            "per_seed": [
+              0.053419
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.313333,
+            "per_seed": [
+              0.313333
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.168459,
+            "per_seed": [
+              0.168459
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 0,
+              "gold": 50,
+              "precision": null,
+              "predicted": 0,
+              "recall": 0.0
+            },
+            "insufficient_information": {
+              "correct": 0,
+              "gold": 50,
+              "precision": 0.0,
+              "predicted": 1,
+              "recall": 0.0
+            },
+            "not_approvable": {
+              "correct": 47,
+              "gold": 50,
+              "precision": 0.345588,
+              "predicted": 136,
+              "recall": 0.94
+            }
+          }
+        }
+      },
+      "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "parsed": 245,
+      "predictions_sha256": "1c08702a84b1b4e7d58544f478c86972cbc862a3de3e4e51afc9a99bc756aa28",
+      "prompt_tokens_total": 11757194,
+      "report_sha256": "a79aac973dc2c4cdb5cdb04d6ce64b46999e95808fe58fe83c752163d67aa63e",
+      "revision": "a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
+      "scores_sha256": "a6760dd25c938edf87703b4776f17e3022c0810a3e8894344bf7f1ec0fd56a8f",
+      "truncated": 40
+    },
+    "v6-sft": {
+      "case_f1_by_gold": {
+        "no_findings": 0.35,
+        "with_findings": 0.104833
+      },
+      "completion_tokens_total": 71168,
+      "correct": 113,
+      "created_utc": "2026-12-13T10:00:55.573909+00:00",
+      "finding_counts": {
+        "gold": 282,
+        "matched_strict": 32,
+        "pred": 329
+      },
+      "git_commit": "949742f7641d3b9d72683cf645081bfeb2d6f556",
+      "metrics": {
+        "all": {
+          "approvable_zero_findings": {
+            "answers": 300,
+            "count": 82,
+            "rate": 0.273333
+          },
+          "cases": 300,
+          "false_approval": {
+            "answered_approvable": 47,
+            "gold_not_approvable": 200,
+            "rate": 0.235
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 300,
+          "strict_f1_case_mean": {
+            "mean": 0.186556,
+            "per_seed": [
+              0.186556
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.104746,
+            "per_seed": [
+              0.104746
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.376667,
+            "per_seed": [
+              0.376667
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.374841,
+            "per_seed": [
+              0.374841
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 35,
+              "gold": 100,
+              "precision": 0.426829,
+              "predicted": 82,
+              "recall": 0.35
+            },
+            "insufficient_information": {
+              "correct": 30,
+              "gold": 100,
+              "precision": 0.352941,
+              "predicted": 85,
+              "recall": 0.3
+            },
+            "not_approvable": {
+              "correct": 48,
+              "gold": 100,
+              "precision": 0.366412,
+              "predicted": 131,
+              "recall": 0.48
+            }
+          }
+        },
+        "country:BR": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 39,
+            "rate": 0.26
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 22,
+            "gold_not_approvable": 100,
+            "rate": 0.22
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.164222,
+            "per_seed": [
+              0.164222
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.083333,
+            "per_seed": [
+              0.083333
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.36,
+            "per_seed": [
+              0.36
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.350639,
+            "per_seed": [
+              0.350639
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 17,
+              "gold": 50,
+              "precision": 0.435897,
+              "predicted": 39,
+              "recall": 0.34
+            },
+            "insufficient_information": {
+              "correct": 10,
+              "gold": 50,
+              "precision": 0.263158,
+              "predicted": 38,
+              "recall": 0.2
+            },
+            "not_approvable": {
+              "correct": 27,
+              "gold": 50,
+              "precision": 0.375,
+              "predicted": 72,
+              "recall": 0.54
+            }
+          }
+        },
+        "country:US": {
+          "approvable_zero_findings": {
+            "answers": 150,
+            "count": 43,
+            "rate": 0.286667
+          },
+          "cases": 150,
+          "false_approval": {
+            "answered_approvable": 25,
+            "gold_not_approvable": 100,
+            "rate": 0.25
+          },
+          "primary_metric": "strict_f1_case_mean",
+          "rows": 150,
+          "strict_f1_case_mean": {
+            "mean": 0.208889,
+            "per_seed": [
+              0.208889
+            ],
+            "std": 0.0
+          },
+          "strict_f1_micro": {
+            "mean": 0.12709,
+            "per_seed": [
+              0.12709
+            ],
+            "std": 0.0
+          },
+          "verdict_accuracy": {
+            "mean": 0.393333,
+            "per_seed": [
+              0.393333
+            ],
+            "std": 0.0
+          },
+          "verdict_macro_f1": {
+            "mean": 0.39493,
+            "per_seed": [
+              0.39493
+            ],
+            "std": 0.0
+          },
+          "verdicts": {
+            "approvable": {
+              "correct": 18,
+              "gold": 50,
+              "precision": 0.418605,
+              "predicted": 43,
+              "recall": 0.36
+            },
+            "insufficient_information": {
+              "correct": 20,
+              "gold": 50,
+              "precision": 0.425532,
+              "predicted": 47,
+              "recall": 0.4
+            },
+            "not_approvable": {
+              "correct": 21,
+              "gold": 50,
+              "precision": 0.355932,
+              "predicted": 59,
+              "recall": 0.42
+            }
+          }
+        }
+      },
+      "model": "mlemes/ft-nemotron-sft-v6",
+      "parsed": 298,
+      "predictions_sha256": "ec5876ff6ed552308ead08f4453234394f1579173bad08927faeb0d3f6172ae1",
+      "prompt_tokens_total": 11757194,
+      "report_sha256": "b26481eb7529b79a447c58d1c9ee40e620fa59134bd05f7acaaa6025c468cdc8",
+      "revision": "27560260780bf961b216a5d77dfd0e6d53f9961b",
+      "scores_sha256": "6a6ce8975e472fbccd45172e951870ed5917da1cf3e7670a09fea86031ba7499",
+      "truncated": 0
+    }
+  },
+  "sampling": {
+    "max_tokens": 16384,
+    "temperature": 0.6,
+    "top_p": 0.95
+  },
+  "seed": 0,
+  "serving_image": "public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db",
+  "split": "validation"
+}

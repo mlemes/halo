@@ -44,3 +44,80 @@ Use the private Halo checkout at `455c2696077cedea6a9604688d3a836d7f02faa3`, Hal
 3. For the influence check, compute `audited_score.task_score` for each frozen completion. Score every positive answer using round two. Preserve the original positions. Use `policy_reward` on those answers, keep all original zeros, and compare Halo's `compute_group_advantages(rewards, "z_norm", 1.0)` for both paths. Count any absolute change above 1e-8. Use `audited_preflight.contrast` for changes of at least 0.25 in the gap between two correct verdicts. The pilot is block three.
 
 The [redacted record](v6-white-circle.json) includes hashes, confusion counts and Wilson intervals. For calibration, each row contains the original, vague, irrelevant and unsupported variants in order. The three bits in each observation indicate vague, irrelevant and unsupported flags. Influence rows contain zero-based prompt and completion indices and the same three bits. Live scores can vary. The saved observations allow an offline recount without a new service request.
+
+## Would partial credit change the comparison?
+
+On December 13 we rescored the same 768 saved training answers on CPU. This exploratory check left the official recipe, policy decisions and model weights unchanged. A correct verdict on a case requiring action needs a matching finding to earn credit under the original rule. We tried giving a valid correct verdict 0.20 points plus 0.80 times the original score. Invalid answers and wrong verdicts still earned zero. Correct clean approvals still earned one.
+
+| Training diagnostic | Original | Partial credit |
+|---|---:|---:|
+| Answers with positive scores | 101/768 | 282/768 |
+| Prompts with different scores among four answers | 62/192 | 144/192 |
+| Qualifying comparisons in Brazil, keeping known flags | 3 | 3 to 37 |
+| Qualifying comparisons in the US, keeping known flags | 0 | 0 to 25 |
+
+**These ranges show what is possible.** The 181 newly positive answers have no White Circle decisions. If none are flagged, the counts stay at 3 and 0. Even reaching 16 per country would leave two separate checks open. The policies must pass calibration and a blind review must confirm that the preferred answers are better. Giving credit for a correct verdict alone risks rewarding guesses. No model trained on this formula.
+
+### Reproduce the bounds
+
+Use the [frozen training inputs and command](rl-v6-signal.md#reproduce-the-bound) and the [recorded flags](v6-white-circle.json) from the second round. The CPU replay used the pinned Halo 1.3.0 code at private commit `4cc26413ddb6ad802545517f2844df7749734a78`. The raw receipts and answers remain private.
+
+1. Reproduce the original 62 prompts with varied scores and 101 positive answers first. In `fund_terms/results/signal_v6.py`, after scoring a group and before calling `possible`, apply `s["reward"] = 0.2 * int(s["correct"]) + 0.8 * s["reward"]` to each score. Keep the same 0.20 policy penalty and zero floor. Counting any possible flags on cases with findings gives ceilings of 37 BR and 28 US. The original ceilings for those cases were 4 and 6.
+2. For the tighter ranges, keep the second-round flags on all 101 originally positive answers at their original positions. Enumerate only the flag choices for the newly positive answers in each group. Subtract the penalty at most once per answer and recompute the normalized advantages with Halo. Count a prompt in the lower bound if every choice passes `audited_preflight.contrast`, and in the upper bound if any choice passes. The bounds include all 192 prompts. No clean approval changed under the recorded flags.
+
+Before another training attempt, compare policy wording on identical training examples. Separately test shorter evidence excerpts with full-document quote checks. Combining vague and off-topic questions may simplify detection, but a single penalty already covers overlapping flags. Confirm any improvement on fresh examples in both languages.
+
+<details>
+<summary>Run the offline comparison from the private Halo checkout</summary>
+
+Use the same TRAIN and DATA paths as the original replay. Each line prints the country, positive answers, prompts with varied scores, ceiling on cases with findings under arbitrary flags, lower and upper bounds with recorded flags, and count with no additional flags.
+
+```bash
+export PYTHONPATH="$PWD:$PWD/fund_terms/training/rl:$PWD/fund_terms/eval:$PWD/fund_terms/results"
+python3 - "$TRAIN" "$DATA/rollouts.jsonl" <<'PYTHON'
+import json
+import sys
+from collections import Counter
+from itertools import product
+from pathlib import Path
+from signal_v6 import analyze, contrast, compute_group_advantages
+import signal_v6
+
+root = Path(signal_v6.__file__).parent
+train, answers = map(Path, sys.argv[1:])
+assert analyze(train, answers) == json.loads((root / "signal-v6.json").read_text())
+obs = json.loads((root / "v6-white-circle.json").read_text())["influence"]["observations"]
+flags = {(p, i): "1" in bits for p, i, bits in obs}
+assert len(flags) == 101
+original = signal_v6.possible
+limits = []
+def replay(scores):
+    p = len(limits)
+    ok = [s["correct"] for s in scores]
+    choices = []
+    for i, s in enumerate(scores):
+        assert ((p, i) in flags) == (s["reward"] > 0)
+        s["reward"] = 0.2 * int(ok[i]) + 0.8 * s["reward"]
+        choices.append([flags[p, i]] if (p, i) in flags else [False, True] if ok[i] else [False])
+    a = [s["reward"] for s in scores]
+    control = compute_group_advantages(a, "z_norm", 1.0)
+    passed = []
+    for mask in product(*choices):
+        b = [max(0, x - 0.2 * hit) for x, hit in zip(a, mask)]
+        passed.append(bool(contrast(control, compute_group_advantages(b, "z_norm", 1.0), ok)))
+    limits.append((all(passed), any(passed), passed[0]))
+    return original(scores)
+
+signal_v6.possible = replay
+counts = analyze(train, answers)["all"]
+pool = signal_v6.load_pool(train, signal_v6.DEFAULT_POOL, 4)
+assert len(limits) == len(pool) == 192
+for country in ("BR", "US"):
+    totals = sum((v for k, v in counts.items() if k.startswith(country)), Counter())
+    rows = [r for r, c in zip(limits, pool) if c["country"] == country]
+    print(country, totals["positive"], totals["variable"], totals["useful_upper"],
+          *map(sum, zip(*rows)))
+PYTHON
+```
+
+</details>

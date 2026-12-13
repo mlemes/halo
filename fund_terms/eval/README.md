@@ -229,6 +229,8 @@ An earlier harness benchmark used mock answers (1,570 cases × 3 seeds × 2 mode
 
 ## V6 validation on December 13
 
+[Same 300 cases against the untuned model](../results/validation-v6-vs-base.md) · Accuracy rose from 27.00% to 37.67% and strict finding F1 per case rose from 3.18% to 18.66%. Base never approved a case. V6 made 47 false approvals.
+
 [Source quotation checks and verdict counts](../results/rl-v6-signal.md#checking-the-validation-answers) use the same validation answers.
 
 The supervised model correctly classified 113 of 300 validation cases. It incorrectly cleared 25 of 100 rejections and 22 of 100 cases with missing information. Only 35 of 100 clean cases were approved. There were two unparseable responses and no length cutoffs. This is a one-seed diagnostic. The V2 test used different labels, cases and class frequencies. Do not compare their percentages as a paired experiment.
