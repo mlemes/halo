@@ -22,7 +22,7 @@ The repositories below are private during review. The default training command u
 Use the pinned Halo 1.3.0 Blackwell image on eight B200s. Run from the checkout root with a fresh external destination. No Modal account, live White Circle call or tracking service is needed. The Blackwell GPU job trains the final stage starting at the exact frozen supervised checkpoint. It checks both arms’ input integrity but only trains B.
 
 ```bash
-python3 fund_terms/training/rl/retrain_b.py --out /tmp/ft-v6-b
+python3 fund_terms/training/rl/retrain_b.py --out "$(mktemp -d)/ft-v6-b"
 ```
 
 Use `--dry-run` to see the plan without downloads, or `--prepare-only` to verify the inputs and write the effective config without launching GPUs. [The recipe](training/rl/config/grpo_v6_b.yaml) shows the settings after applying [the reviewed config generator](training/rl/targeted_guard.py). The launcher substitutes resolved directories and an isolated attempt path. The training and test sets stay separate. Offline GRPO uses seed 42, LoRA rank 32 and alpha 64, learning rate 0.00001, KL weight 0.04, normalized group advantages and 12 updates. The saved checkpoint must contain changed, finite weights.

@@ -60,7 +60,7 @@ DATA_REVISION = "eff861389f6d947e1daaf5e4b2600c94a8ecbf1d"
 DATA_FILES = ("arm_a.jsonl", "arm_b.jsonl", "report.json")
 GENERATION = "465395d295ea2088cb12"
 EXPORT_DIGEST = "72d07e7e632d6417d57f4734e4999291b133b0c82cd32e3b04f41a9b2a61715e"
-IGNORED_HUB_FILES = (".gitattributes",)
+IGNORED_HUB_FILES = (".gitattributes", "README.md")
 
 
 def _release() -> dict:
@@ -122,7 +122,7 @@ def _check_out(out: Path) -> None:
 
 
 def _visible_files(root: Path) -> set[str]:
-    """The export's own files, without a hub cache tree or the hub's ``.gitattributes``."""
+    """The export's own files, without Hub metadata and the model card."""
     return {
         path.relative_to(root).as_posix()
         for path in root.rglob("*")
@@ -209,6 +209,8 @@ def _validate_data(data_dir: Path, run_dir: Path) -> tuple[dict, dict]:
     report = json.loads((data_dir / "report.json").read_text(encoding="utf-8"))
     if not isinstance(report, dict):
         raise SystemExit(f"{data_dir / 'report.json'} is not a JSON object")
+    if report.get("export_digest") != EXPORT_DIGEST:
+        raise SystemExit("generation export_digest differs from the pinned supervised checkpoint")
     train_attempt.require_verified(report)
     # The placeholder checkpoint only fills model_name_or_path; launch_specs' release digest is path-independent.
     specs = targeted_guard.launch_specs(report, data_dir, GENERATION, False, "checkpoint", run_dir)
@@ -264,9 +266,8 @@ def _command(config: Path) -> list[str]:
     ]
 
 
-def _plan(args, out: Path) -> None:
+def _plan(args, out: Path, release: dict) -> None:
     """Print the offline plan; nothing is written or downloaded."""
-    release = _release()
     model = str(Path(args.model_dir).expanduser().resolve()) if args.model_dir else f"{MODEL_REPO}@{MODEL_REVISION}"
     data = str(Path(args.data_dir).expanduser().resolve()) if args.data_dir else f"{DATA_REPO}@{DATA_REVISION}"
     config = out / "config.yaml"
@@ -330,8 +331,9 @@ def main(argv: list[str] | None = None) -> int:
     if out.is_symlink():
         raise SystemExit("--out cannot be a symbolic link")
     out = out.resolve()
+    release = _release()
     if args.dry_run:
-        _plan(args, out)
+        _plan(args, out, release)
         return 0
     _check_out(out)
     run_dir = out / "runs" / "grpo-arm-b"

@@ -9,7 +9,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Model: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
 - Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
 - Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: modal, openrouter, firecrawl, baseten, white-circle
+- Best-use tracks: modal, openrouter, firecrawl, baseten, white-circle, lovable
 - Team lead: @mlemes
 - Branch of the public fork that holds the final code: review/rl-b-submission (planned, private draft)
 
@@ -26,7 +26,7 @@ Mean strict finding F1 per case rose from **4.47% to 22.61%** versus Base. Verdi
 From the checkout root on Halo 1.3.0, run the command below on eight B200s. The [reproduction guide](../fund_terms/REPRODUCE.md) gives all pins, the Base comparison and the single-GPU evaluation. See [results](../fund_terms/results/strict-oot-v6.md).
 
 ```bash
-python3 fund_terms/training/rl/retrain_b.py --out /tmp/ft-v6-b
+python3 fund_terms/training/rl/retrain_b.py --out "$(mktemp -d)/ft-v6-b"
 ```
 
 ## What it builds on

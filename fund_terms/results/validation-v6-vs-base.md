@@ -52,9 +52,9 @@ python3 -m fteval reproduce --name base \
   --model nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 \
   --revision a9904d24bcc1d289a1950fa9d2b978c47cf903b9 \
   --dataset "$dataset" --finding-schema audited_v1 --cases all \
-  --seeds 0 --concurrency 32 --out runs/validation-v6-vs-base
+  --seeds 0 --concurrency 32 --out /tmp/ft-validation-v6-rl
 python3 -m fteval reproduce --name v6-sft --model mlemes/ft-nemotron-sft-v6 \
   --revision 27560260780bf961b216a5d77dfd0e6d53f9961b \
   --dataset "$dataset" --finding-schema audited_v1 --cases all \
-  --seeds 0 --concurrency 32 --out runs/validation-v6-vs-base
+  --seeds 0 --concurrency 32 --out /tmp/ft-validation-v6-rl
 ```

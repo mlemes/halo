@@ -81,11 +81,11 @@ dataset=hf://datasets/gambitech/fund-terms-review-sft-audited-3486@73f53b4255482
 python3 -m fteval reproduce --name v6-a --model mlemes/ft-nemotron-rl-v6-a \
   --revision 31ab574ce1da223181bf1359fd5236cde29191cd \
   --dataset "$dataset" --finding-schema audited_v1 --cases all \
-  --seeds 0 --concurrency 32 --out runs/validation-v6-rl
+  --seeds 0 --concurrency 32 --out /tmp/ft-validation-v6-rl
 python3 -m fteval reproduce --name v6-b --model mlemes/ft-nemotron-rl-v6-b \
   --revision 5fe33dea4e156645770933c875bbdc390f5dbcfe \
   --dataset "$dataset" --finding-schema audited_v1 --cases all \
-  --seeds 0 --concurrency 32 --out runs/validation-v6-rl
+  --seeds 0 --concurrency 32 --out /tmp/ft-validation-v6-rl
 ```
 
 For all four columns, also run the [Base and SFT commands](validation-v6-vs-base.md#how-to-rerun-the-comparison) with the same output directory. To reproduce the paired comparisons without regenerating answers, select each reference model in a temporary copy of the scoring inputs.
@@ -95,7 +95,7 @@ from pathlib import Path
 import json, shutil, tempfile
 from fteval.__main__ import summarize
 
-run = Path("runs/validation-v6-rl")
+run = Path("/tmp/ft-validation-v6-rl")
 for reference in ("base", "v6-sft", "v6-a"):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
@@ -110,7 +110,7 @@ for reference in ("base", "v6-sft", "v6-a"):
 
 ## Exact calculation
 
-Run this after the paired scoring step from the same directory. For OOT set `run` to `Path("runs/strict-oot-v6")`. The evaluator stores separate score rows for each seed. Removing zero differences halves the number of equivalent swaps per zero and preserves the exact probability.
+Run this after the paired scoring step from the same directory. For OOT set `run` to `Path("/tmp/ft-strict-oot-v6")`. The evaluator stores separate score rows for each seed. Removing zero differences halves the number of equivalent swaps per zero and preserves the exact probability.
 
 ```python
 from bisect import bisect_right
@@ -151,7 +151,7 @@ import json
 from pathlib import Path
 from fteval.__main__ import current_scores
 
-run = Path("runs/validation-v6-rl")
+run = Path("/tmp/ft-validation-v6-rl")
 manifest = json.loads((run / "manifest.json").read_text())
 seeds = manifest["identity"]["seeds"]
 with open(manifest["config"]["dataset"]) as source:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Black-box acceptance tests for ``fund_terms/training/rl/retrain_b.py`` (offline GRPO arm B replay).
 
-Every test runs the real script in a subprocess with no network, no credentials, a throwaway HOME and a
+CLI tests run the real script in a subprocess with no network, no credentials, a throwaway HOME and a
 fake ``torchrun`` first on PATH that only records that it was called. No model weights are used.
 """
 
@@ -13,7 +13,9 @@ import sys
 import uuid
 from pathlib import Path
 
+import collect_rollouts
 import pytest
+import retrain_b
 
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = ROOT / "fund_terms/training/rl/retrain_b.py"
@@ -290,3 +292,22 @@ def test_source_has_no_modal_import_and_uses_existing_guards():
 def test_sft_retrain_audited_flag_is_preserved():
     text = (ROOT / "fund_terms/training/sft/retrain.py").read_text(encoding="utf-8")
     assert '"--audited"' in text
+
+
+def test_export_digest_ignores_hub_card_but_rejects_extra_weights(tmp_path, monkeypatch):
+    name = "model.safetensors"
+    monkeypatch.setattr(retrain_b, "MODEL_FILES", (name,))
+    (tmp_path / name).write_bytes(b"tiny export")
+    monkeypatch.setattr(retrain_b, "EXPORT_DIGEST", collect_rollouts.export_digest(tmp_path))
+    (tmp_path / "README.md").write_text("HF model card")
+    retrain_b._check_model(tmp_path)
+    (tmp_path / "other.safetensors").write_bytes(b"unreviewed")
+    with pytest.raises(SystemExit, match="extra"):
+        retrain_b._check_model(tmp_path)
+
+
+def test_prepare_validates_launch_pins_before_downloading(tmp_path, monkeypatch):
+    monkeypatch.setattr(retrain_b, "EXPORT_DIGEST", "mismatched")
+    monkeypatch.setattr(retrain_b, "_resolve_data", lambda _args: pytest.fail("download before release check"))
+    with pytest.raises(SystemExit, match="export_digest"):
+        retrain_b.main(["--prepare-only", "--out", str(tmp_path / "run")])
