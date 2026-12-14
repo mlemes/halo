@@ -60,7 +60,7 @@ DATA_REVISION = "eff861389f6d947e1daaf5e4b2600c94a8ecbf1d"
 DATA_FILES = ("arm_a.jsonl", "arm_b.jsonl", "report.json")
 GENERATION = "465395d295ea2088cb12"
 EXPORT_DIGEST = "72d07e7e632d6417d57f4734e4999291b133b0c82cd32e3b04f41a9b2a61715e"
-IGNORED_HUB_FILES = (".gitattributes", "README.md")
+IGNORED_HUB_FILES = (".gitattributes", "README.md", "LICENSE", "NOTICE")
 
 
 def _release() -> dict:
@@ -126,7 +126,9 @@ def _visible_files(root: Path) -> set[str]:
     return {
         path.relative_to(root).as_posix()
         for path in root.rglob("*")
-        if path.is_file() and ".cache" not in path.relative_to(root).parts and path.name not in IGNORED_HUB_FILES
+        if path.is_file()
+        and ".cache" not in path.relative_to(root).parts
+        and path.relative_to(root).as_posix() not in IGNORED_HUB_FILES
     }
 
 

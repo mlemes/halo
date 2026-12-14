@@ -300,6 +300,8 @@ def test_export_digest_ignores_hub_card_but_rejects_extra_weights(tmp_path, monk
     (tmp_path / name).write_bytes(b"tiny export")
     monkeypatch.setattr(retrain_b, "EXPORT_DIGEST", collect_rollouts.export_digest(tmp_path))
     (tmp_path / "README.md").write_text("HF model card")
+    (tmp_path / "LICENSE").write_text("license")
+    (tmp_path / "NOTICE").write_text("attribution")
     retrain_b._check_model(tmp_path)
     (tmp_path / "other.safetensors").write_bytes(b"unreviewed")
     with pytest.raises(SystemExit, match="extra"):

@@ -28,6 +28,10 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODEL = "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
 REVISION = "a9904d24bcc1d289a1950fa9d2b978c47cf903b9"
+CHECKPOINTS = {
+    "base": (MODEL, REVISION),
+    "v6-b": ("gambitech/ft-nemotron-rl-v6-b", "5fe33dea4e156645770933c875bbdc390f5dbcfe"),
+}
 DATASET = "hf://datasets/gambitech/whitecircle-halo-finance-2026@4ef6fc69794dc2bbe639ec5e9a8f3f20fd713d5b/fund-terms-review/sft-2026-12-06/test.jsonl"
 SUBSET = ROOT / "subsets" / "test-stratified-v1.txt"
 # The model card's validated single-GPU vLLM recipe (same flags as fteval/modal_app.py).
@@ -80,7 +84,7 @@ def adapter_path(args):
 
 def vllm_command(args, adapter, port):
     cmd = ["vllm", "serve", args.model, "--revision", args.revision, "--host", "127.0.0.1", "--port", str(port),
-           "--served-model-name", "base", *VLLM_FLAGS]
+           "--served-model-name", "base" if adapter is not None else args.served_model, *VLLM_FLAGS]
     if adapter is not None:
         rank = json.loads((adapter / "adapter_config.json").read_text(encoding="utf-8")).get("r", 64)
         cmd += ["--enable-lora", "--max-lora-rank", str(max(int(rank), 8)), "--lora-modules", f"{args.name}={adapter}"]
@@ -109,28 +113,36 @@ def extra_args_identity(extra):
     return {"extra_vllm_args": extra or None, "chat_template": template}
 
 
-def wait_ready(base_url, proc, timeout, headers=None):
-    """Poll ``/models`` until 200; ``headers`` carry the Authorization the requests will send (a keyed server answers 401 without it)."""
+def wait_ready(base_url, proc, timeout, served, headers=None):
+    """Wait for the authenticated model list and verify the requested alias before scoring."""
     import httpx
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc is not None and proc.poll() is not None:
             raise RuntimeError(f"model server exited with code {proc.returncode}; see server.log")
         try:
-            if httpx.get(base_url.rstrip("/") + "/models", headers=headers or {}, timeout=5).status_code == 200:
+            response = httpx.get(base_url.rstrip("/") + "/models", headers=headers or {}, timeout=5)
+        except httpx.TransportError:
+            response = None
+        if response is not None:
+            if response.status_code == 200:
+                aliases = {row["id"] for row in response.json()["data"]}
+                if served not in aliases:
+                    raise ValueError(f"server does not list requested model {served!r} in /models")
                 return
-        except Exception:
-            pass
+            if 400 <= response.status_code < 500:
+                response.raise_for_status()
         time.sleep(5)
     raise RuntimeError(f"model server not ready after {timeout} s; see server.log")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="fteval reproduce")
-    ap.add_argument("--name", default="base", help="model version name in the report (base for the untuned model)")
+    ap.add_argument("--checkpoint", choices=CHECKPOINTS, help="select a pinned competition model, revision and alias")
+    ap.add_argument("--name", help="model version name in the report (base for the untuned model)")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--model", default=MODEL)
-    ap.add_argument("--revision", default=REVISION)
+    ap.add_argument("--model")
+    ap.add_argument("--revision")
     ap.add_argument("--adapter-repo"); ap.add_argument("--adapter-revision"); ap.add_argument("--adapter-path")
     ap.add_argument("--dataset", default=DATASET, help="local path or hf://datasets/REPO@REVISION/PATH")
     ap.add_argument("--cases", default=str(SUBSET), help="case-ID file (its dataset_sha256 header is checked), or 'all' for every case, e.g. fresh items")
@@ -141,7 +153,7 @@ def main(argv=None):
     ap.add_argument("--concurrency", type=int, default=32)
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--server-cmd", help="replace the vLLM command; {port} is substituted; must serve --served-model")
-    ap.add_argument("--served-model", help="model name the server answers to (default: base, or --name with an adapter)")
+    ap.add_argument("--served-model", help="model name the server answers to (default: --name)")
     ap.add_argument("--base-url", help="use a running OpenAI-compatible server; no server is started")
     ap.add_argument("--extra-vllm-args", help="appended to the vLLM command, e.g. '--tensor-parallel-size 2'")
     ap.add_argument("--omit-chat-template-kwargs", action="store_true", help="send no chat_template_kwargs (for a server whose template or API rejects it); the default is thinking off, and an entry already in config/models.yaml keeps its own value")
@@ -149,6 +161,17 @@ def main(argv=None):
     ap.add_argument("--allow-dataset-mismatch", action="store_true")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and the server command; start nothing")
     args = ap.parse_args(argv)
+    if args.checkpoint:
+        if any(value is not None for value in (args.model, args.name, args.revision, args.served_model,
+                                               args.adapter_repo, args.adapter_path, args.adapter_revision)):
+            ap.error("--checkpoint cannot be combined with model, name, revision, alias or adapter overrides")
+        args.name = args.checkpoint
+        args.model, args.revision = CHECKPOINTS[args.checkpoint]
+    else:
+        args.name = args.name or "base"
+        args.model = args.model or MODEL
+        args.revision = args.revision or REVISION
+    args.served_model = args.served_model or args.name
     if args.finding_schema == "audited_v1":
         if not args.dataset or args.dataset == DATASET:
             raise ValueError("--finding-schema audited_v1 requires an explicit --dataset, not the legacy default data")
@@ -159,7 +182,7 @@ def main(argv=None):
     adapter = adapter_path(args)
     if adapter is not None and args.name == "base":
         raise ValueError("give the tuned version its own --name (for example sft)")
-    served = args.served_model or (args.name if adapter is not None else "base")
+    served = args.served_model
     base_url = args.base_url or f"http://127.0.0.1:{args.port}/v1"
     if args.base_url:
         server = None
@@ -230,7 +253,7 @@ def main(argv=None):
             print("starting:", shlex.join(server), flush=True)
             proc = subprocess.Popen(server, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         key = os.getenv(entry["api_key_env"], "") if entry.get("api_key_env") else ""
-        wait_ready(base_url, proc, args.ready_timeout, {"Authorization": "Bearer " + key} if key else None)
+        wait_ready(base_url, proc, args.ready_timeout, served, {"Authorization": "Bearer " + key} if key else None)
         print("server ready; scoring", flush=True)
         cli.run(run_args)
     finally:

@@ -335,6 +335,8 @@ def prediction_for(model, case, seed, models_path, sampling):
             return {"raw":message.get("content"),"error":None,"usage":data.get("usage"),"latency_s":time.monotonic()-started,
                     "finish_reason":choice.get("finish_reason"),"reasoning_chars":len(reasoning),"settings":settings}
         except httpx.HTTPStatusError as e:
+            if e.response.status_code in (401, 403, 404) or "model_not_found" in e.response.text:
+                raise RuntimeError(f"cannot query served model {settings['served_model']!r}: HTTP {e.response.status_code}") from e
             error=str(e)
             if e.response.status_code < 500:
                 return {"raw":None,"error":error,"usage":None,"latency_s":time.monotonic()-started,"settings":settings}

@@ -7,11 +7,11 @@ update this file in the same commit as the manifest, and state no number here th
 
 - Track: ft-nemotron
 - Model: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
+- Category (optimization tracks): Not applicable
+- Reference row (optimization tracks): Not applicable
 - Best-use tracks: modal, openrouter, firecrawl, baseten, white-circle, lovable
 - Team lead: @mlemes
-- Branch of the public fork that holds the final code: review/rl-b-submission (planned, private draft)
+- Branch of the public fork that holds the final code: review/rl-b-submission
 
 ## What changed and why
 
@@ -19,11 +19,11 @@ Before a filing, fund counsel and administrators must decide whether to request 
 
 ## Result
 
-Mean strict finding F1 per case rose from **4.47% to 22.61%** versus Base. Verdict accuracy rose from 29.00% to 39.44%. On the same 300 cases with seeds 0, 1 and 2 on one H100, B made **208 false approvals in 600 decisions needing action**, 93 more than SFT. Clean cases with empty answers drive much of the gain. A reviewer must check every decision. The evidence does not establish that White Circle prevented reward hacking on new filings.
+Mean strict finding F1 per case rose from **4.47% to 22.61%** versus Base. Verdict accuracy rose from 29.00% to 39.44%. On the same 300 cases with seeds 0, 1 and 2 on one H100, B made **208 false approvals in 600 decisions needing action**, 93 more than SFT. An empty list alone scores 33.33% on this balanced test. On drafts with issues, Base scored 5.71% and B 9.58%. A reviewer must check every decision. The evidence does not establish that White Circle prevented reward hacking on new filings.
 
 ## How to reproduce
 
-From the checkout root on Halo 1.3.0, run the command below on eight B200s. The [reproduction guide](../fund_terms/REPRODUCE.md) gives all pins, the Base comparison and the single-GPU evaluation. See [results](../fund_terms/results/strict-oot-v6.md).
+From the checkout root on Halo 1.3.0, run the command below on eight B200s. This replays the final stage from pinned SFT. The [reproduction guide](../fund_terms/REPRODUCE.md) gives all pins, the Base comparison and the single-GPU evaluation. See [results](../fund_terms/results/strict-oot-v6.md).
 
 ```bash
 python3 fund_terms/training/rl/retrain_b.py --out "$(mktemp -d)/ft-v6-b"
@@ -35,11 +35,11 @@ NVIDIA Nemotron 3.5 Lightning BF16, Halo’s Nemotron LoRA and offline GRPO reci
 
 ## Platforms used
 
-Modal trained the models. White Circle scored frozen answers. OpenRouter routed generation and screening, Firecrawl supported extraction and Baseten served a calibration. Brev ran inference, Hugging Face hosts B privately under gambitech and [Lovable](https://github.com/GambiTechnologies/fund-terms-review) hosts the private comparison and replay. The three examples were selected after scoring because B matched the reference.
+Modal ran SFT ($79.30) and both RL arms ($46.06). White Circle flagged 157 of 768 saved answers and lowered 88 scores. OpenRouter routed generation and screening. Firecrawl used 307 Parse and 13 retrieval credits. Baseten served a $0.0104 judge calibration. Brev ran evaluation. Hugging Face holds the private inputs and checkpoints. Lovable’s first two dashboard builds used 8.1 credits. [Platform details](../fund_terms/REPRODUCE.md#platform-evidence).
 
 ## Limits
 
-Private artifacts prevent anonymous reproduction. Independent question review and general capability checks remain open. No result certifies regulatory approval.
+Private artifacts prevent anonymous reproduction. We selected B after testing. An exploratory [blinded model review](../fund_terms/results/question-review.md) checked missing facts. General capabilities remain untested. No result certifies regulatory approval.
 
 ## Acknowledgment
 

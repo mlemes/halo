@@ -22,7 +22,7 @@ def _server(answer):
     seen = []
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            body = json.dumps({"data": [{"id": "base"}]}).encode()
+            body = json.dumps({"data": [{"id": "base"}, {"id": "sft"}]}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
         def do_POST(self):
             seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
@@ -152,7 +152,7 @@ def test_the_readiness_probe_sends_the_same_authorization_as_the_requests(tmp_pa
         def do_GET(self):
             gets.append(self.headers.get("Authorization"))
             ok = self.headers.get("Authorization") == "Bearer s3cret"
-            self.send_response(200 if ok else 401); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(b'{"data": []}')
+            self.send_response(200 if ok else 401); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(b'{"data": [{"id": "base"}]}')
         def do_POST(self):
             posts.append(self.headers.get("Authorization"))
             self.rfile.read(int(self.headers["Content-Length"]))

@@ -32,6 +32,12 @@ The higher strict F1 scores came from returning empty lists more often on clean 
 
 The primary score gives full credit when a parsed answer and the reference both have no findings. The 200-case row isolates cases where the model must identify at least one issue. Counts pool three seeds. False approvals include both required rejections and requests for more information. The next row counts the required rejections alone. Unparsed answers stay in the denominator.
 
+### Check against an empty list
+
+The built-in always-reject control returns no findings. It scores 33.33% on mean per-case finding F1 because one third of cases have no reference issues. It matches zero issues. For the same denominator, B scores 22.61%. Among cases with issues, B scores 9.58% against Base at 5.71%. Use both results and inspect the number of matches. See also the [blinded wording check](question-review.md). Neither diagnostic changes the primary metric.
+
+To reproduce the control, use each model’s saved score rows from the run below and take the mean of `case_strict_f1` over `majority_class_rows(rows)` from [the metrics module](../eval/fteval/metrics.py). The pooled counts above sum three decoding seeds.
+
 ## Country breakdown
 
 Each country has 50 cases per verdict.

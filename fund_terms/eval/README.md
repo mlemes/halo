@@ -14,6 +14,8 @@ The metric definitions and score card are specified in [SPEC.md](SPEC.md).
 
 ## Paired Brev evaluation
 
+This section is archival history; the current rerun is [V6](#reproduce-the-v6-evaluation). V1 and V2 used the legacy `conflict` schema, and the V2 adapter `gambitech/ft-nemotron-sft-v2` at revision `c6cc4ff219bfa910c69b5f3478759f41f63679c9` and its merged export have been deleted from the Hub, so its commands can no longer run. The saved V1/V2 report is `fund_terms/results/eval-v1-v2-report-v2metrics.json`.
+
 When related filings are resampled together, the paired 95% bootstrap interval for the mean per-case strict F1 gain is **11.18 to 14.60 percentage points** across 234 fund families. The point estimate is 12.72 points. The case-level interval below resamples individual cases. Neither interval estimates uncertainty for pooled micro-F1.
 
 On December 8, 2026, V1 and SFT V2 completed the same 1,483 cases at seeds 0, 1 and 2. Each cell shows V1 → V2, averaged over seeds. Caps count responses that reached the 16,384-token output limit.
@@ -33,7 +35,7 @@ The bootstrap resampled cases after averaging over their seeds. V2 gained 22.41 
 
 Both GPUs were released. Estimates use unrounded elapsed time at each provider’s rate. The full allocation includes setup. The inferred cost of scoring the frozen workload fell by 86.0%.
 
-Both runs used vLLM 0.32.0 in `public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db` with concurrency 32 and thinking off. Both checkpoints rendered all 1,483 prompts identically. The full-size run used the pinned merged checkpoint in the command below. When using a prestarted server, pass `--base-url` and the alias vLLM serves (`--served-model sft-v2` in the recorded run).
+Both runs used vLLM 0.32.0 in `public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db` with concurrency 32 and thinking off. Both checkpoints rendered all 1,483 prompts identically. The full-size run used the pinned merged V2 checkpoint, which is archival and no longer downloadable. When using a prestarted server, pass `--base-url` and the alias vLLM serves (`--served-model sft-v2` in the recorded run).
 
 ### Finding and approval examples in the write-up
 
@@ -59,39 +61,48 @@ python3 -m pip install -e .
 python3 fixtures/make_fixtures.py /mnt/hdd1/fund-casegen/dataset/test.jsonl   # local fixtures, not in git
 ```
 
-## Reproduce: one command per model version
+## Reproduce the V6 evaluation
 
-This is the command the organizers run. On a machine with one Hopper or Blackwell GPU, inside the public Halo vLLM image (`public.ecr.aws/whitecircle/halo:vllm-0.32.0`, which has vLLM, PyYAML, httpx and huggingface_hub):
+[Judge interface and external server launch](../REPRODUCE.md#judge-rerun). Select the pinned checkpoint with one argument. Use the matching model alias when supplying a server.
+
+On a machine with one Hopper or Blackwell GPU, inside the public Halo vLLM image (`public.ecr.aws/whitecircle/halo:vllm-0.32.0`, which has vLLM, PyYAML, httpx and huggingface_hub). Both calls use the pinned 300-case strict test release, seeds 0, 1 and 2, and the same output directory so the report pairs them. The [complete list](../results/strict-oot-v6.md#reproduction) adds SFT and A.
 
 ```sh
 cd fund_terms/eval
-python3 -m fteval reproduce --name base --out runs/official
-python3 -m fteval reproduce --name sft-v2 --model gambitech/ft-nemotron-sft-v2 \
-  --revision c6cc4ff219bfa910c69b5f3478759f41f63679c9 --out runs/official
+python3 -m fteval reproduce --checkpoint base \
+  --dataset hf://datasets/gambitech/fund-terms-review-strict-oot-audited-300@0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl \
+  --finding-schema audited_v1 --cases all --seeds 0,1,2 --concurrency 32 --out /tmp/ft-v6-strict
+python3 -m fteval reproduce --checkpoint v6-b \
+  --dataset hf://datasets/gambitech/fund-terms-review-strict-oot-audited-300@0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl \
+  --finding-schema audited_v1 --cases all --seeds 0,1,2 --concurrency 32 --out /tmp/ft-v6-strict
 ```
 
 Each call:
 
-1. downloads the test split from the Hub at a pinned revision and checks its SHA-256 against the header of `subsets/test-stratified-v1.txt`;
+1. downloads the dataset from the Hub at a pinned revision (a local `--dataset` is used as-is); with `--cases` pointing at a case-ID file it also checks the dataset SHA-256 against that file's header, while `--cases all` skips that check;
 2. downloads the adapter, if any;
 3. starts `vllm serve` with the model card's recipe (pinned base revision, 262,144-token context, `nemotron_v3` reasoning parser, prefix caching, LoRA when an adapter is given);
-4. runs the 1,483-case subset with seeds 0, 1 and 2 (temperature 0.6, top-p 0.95, up to 16,384 answer tokens);
+4. runs every case in the dataset at the requested seeds (default 0, 1 and 2; temperature 0.6, top-p 0.95, up to 16,384 answer tokens);
 5. writes `report.md` and `report.json`, then stops the server.
 
-The second call reuses the base answers already in `runs/official`, so the report shows both versions and their paired comparison. Useful options: `--seeds`, `--cases all` (every case in `--dataset`), `--dataset` (local path or `hf://datasets/REPO@REVISION/PATH`), `--extra-vllm-args '--tensor-parallel-size 2'`, `--base-url` (score an already running server), `--server-cmd` (replace the vLLM command; `{port}` is substituted) and `--dry-run`.
+The second call reuses the base answers already in `/tmp/ft-v6-strict`, so the report shows both versions and their paired comparison. Useful options: `--seeds`, `--cases all` (every case in `--dataset`), `--dataset` (local path or `hf://datasets/REPO@REVISION/PATH`), `--extra-vllm-args '--tensor-parallel-size 2'`, `--base-url` (score an already running server), `--server-cmd` (replace the vLLM command; `{port}` is substituted) and `--dry-run`.
 
-Tested locally on 2026-12-06 with `--server-cmd` running Nemotron 3 Nano 4B on llama.cpp (RTX 3070): Hub download and SHA check, server start and stop, 2 cases × 2 seeds, then a second version merged into the same run with its paired comparison. Inside the Halo vLLM image (`public.ecr.aws/whitecircle/halo:vllm-0.32.0`, pulled 2026-12-06): Python 3.12, vLLM 0.32.0, PyYAML, httpx and huggingface_hub are present, all 60 tests pass, and every vLLM flag `reproduce` passes is defined in that vLLM version (checked in its source, since this machine has no container GPU access). Both full-size Lightning checkpoints subsequently completed the paired run on Brev H100s.
+Tested locally on 2026-12-06 with `--server-cmd` running Nemotron 3 Nano 4B on llama.cpp (RTX 3070): Hub download and SHA check, server start and stop, 2 cases × 2 seeds, then a second version merged into the same run with its paired comparison. Inside the Halo vLLM image (`public.ecr.aws/whitecircle/halo:vllm-0.32.0`, pulled 2026-12-06): Python 3.12, vLLM 0.32.0, PyYAML, httpx and huggingface_hub are present, all 60 tests pass, and every vLLM flag `reproduce` passes is defined in that vLLM version (checked in its source, since this machine has no container GPU access). Both full-size Lightning checkpoints subsequently completed the V1/V2 paired run on Brev H100s (archival).
 
-**On Hugging Face Jobs:** `hfjobs/run_eval_job.py` uploads the code and case lists and runs the same `fteval reproduce` in one GPU job on the Halo vLLM image (`--both` scores base and adapter in one job). See the docstring.
+**On Hugging Face Jobs:** `hfjobs/run_eval_job.py` uploads the code and case lists and runs the same `fteval reproduce` in one GPU job on the Halo vLLM image (`--both` scores base and adapter in one job). `--finding-schema audited_v1` requires a pinned `hf://datasets/REPO@40hex/PATH` dataset and `--cases all` there. See the docstring.
 
 ## Fresh items
 
-Use `fund_terms/dataset/casegen-pipeline` for the historical V2 task. Its README lists the required inputs. The pinned source edition is `828d2a033cdf0311509d8e307fda8c81b135394424b0937c2023476e961ea480`. Convert the 1,000 BR and 1,000 US Parquet rows into JSON lines, preserving every field including Markdown. Verify each Markdown digest against the UTF-8 text. Stage the filing metadata and dated rule inputs separately. The source inventory and `rule-inputs.sha256` are in the pipeline directory.
+`--finding-schema audited_v1` accepts only `regulatory_violation`, `internal_inconsistency` and `insufficient_information`. It rejects the legacy `conflict` type, so convert the case-generation labels before scoring. The frozen conversion is [split_findings.py](../dataset/audited/split_findings.py) with [three-types-prompts.json](../dataset/audited/three-types-prompts.json): a conflict with provision IDs becomes `regulatory_violation`, one without becomes `internal_inconsistency`, and the prompt prefix is replaced. The [audited release procedure](../dataset/audited/README.md) applies the same conversion to the released rows.
 
-Check the original metadata before appending new filings. Each new item needs a distinct source hash, a fund ID and a filing date. Add the hashes to a file called `new_filings.txt`, one per line. Run the split builder on the combined input so it can detect historical families and templates. Use an empty output directory for each attempt. From the pipeline directory run the following commands, setting `CASEGEN_INPUTS` to your staging directory.
+Use `fund_terms/dataset/casegen-pipeline` for new cases. The staged snapshot already contains 2,000 Markdown rows, filing metadata and twelve rule inputs. The [manifest](../../competition/submission.yaml) also accepts a ready-to-score audited file via EVAL_DATA.
+
+Follow the [source staging steps](../dataset/DATASET_PLAN.md#original-case-generation-inputs) to set SOURCE on a disposable copy. Check the original metadata before appending new filings. Each new item needs a distinct source hash, a fund ID and a filing date. Add the hashes to `new_filings.txt`, one per line. Use an empty output directory for each attempt. From the pipeline directory:
 
 ```bash
+cd fund_terms/dataset/casegen-pipeline
 set -eu
+export CASEGEN_INPUTS="$SOURCE/casegen"
 export CASEGEN_OUT="$(mktemp -d)"
 pins="$PWD/rule-inputs.sha256"
 (cd "$CASEGEN_INPUTS" && sha256sum -c "$pins")
@@ -102,22 +113,44 @@ python3 -m casegen.fresh --historical historical-sources.txt --only new_filings.
 python3 -m casegen.run_generation --split test_oot --only new_filings.txt --dry-run
 ```
 
-The dry run stages requests without sending them. For authorized generation, rerun the last command without `--dry-run` using the generator credentials. Then run the checks below. A rejected or missing source stops the comparison.
+`casegen.splits` merges families and drafting templates over the combined input, and `casegen.fresh` refuses a fresh source that shares a `family_id` or `template_group` with `historical-sources.txt`. Keep every fresh source in `test_oot`; `--assembled` also requires each case's `fund_family_id` to match its split row.
+
+The dry run stages requests without sending them. For authorized generation, rerun the last command without `--dry-run` using the generator credentials. A rejected or missing source stops the comparison.
 
 ```bash
 python3 -m casegen.validate
 python3 -m casegen.assemble
 python3 -m casegen.fresh --historical historical-sources.txt --only new_filings.txt --assembled
-cd ../../eval
-python3 -m fteval reproduce --name base --dataset "$CASEGEN_OUT/dataset/test.jsonl" --cases all --out "$CASEGEN_OUT/paired"
-python3 -m fteval reproduce --name sft-v2 --model gambitech/ft-nemotron-sft-v2 --revision c6cc4ff219bfa910c69b5f3478759f41f63679c9 --dataset "$CASEGEN_OUT/dataset/test.jsonl" --cases all --out "$CASEGEN_OUT/paired"
 ```
+
+Convert the assembled test rows to the audited schema, then score Base and B on that same file. The conversion writes a new file; keep the casegen output unchanged.
+
+```bash
+cd ../audited
+python3 - "$CASEGEN_OUT/dataset/test.jsonl" "$CASEGEN_OUT/dataset/test-audited.jsonl" <<'PY'
+import json, sys
+from pathlib import Path
+from split_findings import convert
+prompts = json.loads(Path("three-types-prompts.json").read_text(encoding="utf-8"))
+with open(sys.argv[1], encoding="utf-8") as source, open(sys.argv[2], "w", encoding="utf-8") as destination:
+    for line in source:
+        print(json.dumps(convert(json.loads(line), prompts), ensure_ascii=False), file=destination)
+PY
+cd ../../eval
+FRESH="$CASEGEN_OUT/dataset/test-audited.jsonl"
+python3 -m fteval reproduce --checkpoint base \
+  --dataset "$FRESH" --finding-schema audited_v1 --cases all --seeds 0,1,2 --concurrency 32 --out /tmp/ft-fresh-base
+python3 -m fteval reproduce --checkpoint v6-b \
+  --dataset "$FRESH" --finding-schema audited_v1 --cases all --seeds 0,1,2 --concurrency 32 --out /tmp/ft-fresh-v6-b
+```
+
+Each `--out` above is a separate run, so each report covers one model. To get the paired comparison, run the second call into the first call's `--out` instead; the evaluator adds the model and withholds no comparison when both sides cover the same cases and seeds. Sampling can vary with batch order even at the same seed.
 
 The offline rehearsal rebuilt eight rulesets, split the original source inventory plus one synthetic US filing and emitted a single generation request without calling a model. It provides no fresh accuracy estimate.
 
 ## Audited three-type evaluation
 
-The historical scorer expects `conflict`. For the separate three-type release, use `--finding-schema audited_v1 --cases all`. Both launchers support a pinned full model. Use the release below only after validation has selected the checkpoints. The example prints the command without fetching test labels or starting inference.
+The historical case-generation output uses `conflict`. The audited three-type releases use `regulatory_violation`, `internal_inconsistency` and `insufficient_information`; `--finding-schema audited_v1` accepts only those three and rejects `conflict`. Use `--finding-schema audited_v1 --cases all` with an explicit non-legacy `--dataset`. Both launchers support a pinned full model. Use the release below only after validation has selected the checkpoints. The example prints the command without fetching test labels or starting inference.
 
 ```bash
 python3 -m fteval reproduce --name base --finding-schema audited_v1 --cases all \
