@@ -22,9 +22,9 @@ SCRIPT = ROOT / "fund_terms/training/rl/retrain_b.py"
 
 MODEL_REPO = "mlemes/ft-nemotron-sft-v6"
 MODEL_REV = "27560260780bf961b216a5d77dfd0e6d53f9961b"
-DATA_REPO = "gambitech/ft-nemotron-v6-measured-rl"
-DATA_REV = "eff861389f6d947e1daaf5e4b2600c94a8ecbf1d"
-GENERATION = "465395d295ea2088cb12"
+DATA_REPO = "gambitech/ft-nemotron-v6-measured-rl-public"
+DATA_REV = "8ccd14050e9c23e176ddc813403f5bfaf7685d70"
+GENERATION = "e4073dce280ce56b518c"
 
 
 class Result:

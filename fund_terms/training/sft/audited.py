@@ -2,13 +2,13 @@
 
 from pathlib import Path
 
-DATASET_REPO = "gambitech/fund-terms-review-sft-audited-3486"
-DATASET_REVISION = "73f53b42554826c7451a8137bd59b792b331b747"
+DATASET_REPO = "gambitech/fund-terms-review-sft-audited-3486-public"
+DATASET_REVISION = "d24873421f6d22138022c5457c70f8746075cdf3"
 PREPARED_DIR = Path("/data/sft_audited")
 MAX_LENGTH = 98304
 SPLIT_COUNTS = {"train": 3486, "validation": 300}
 SPLIT_SHA256 = {
-    "train": "e35e0faa128a6b9cdba59f408f92a9aeb91ce8bb9b0fe34df05876a6fe8d1bba",
+    "train": "564dca848cab600fbd2e247f266eb93924c5674f5496db2e838dab5dab7d4803",
     "validation": "6e11c608133ea0cd0cbd81e6f442f1577211b62ad9670ad31b190ef9068d0b27",
 }
 

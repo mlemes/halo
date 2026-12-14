@@ -12,9 +12,9 @@ from split_findings import convert
 
 HERE = Path(__file__).parent
 HASHES = {
-    "train.jsonl": "79e7dab16a2a8ca451a950136c5c6644dd75c4fa9a23b5a73e9926511e0cabc9",
-    "validation.jsonl": "4ceda438958d7eab9d67fb4db26532a7471e2b60ae0b6250b66ab404af7f1b42",
-    "test.jsonl": "6d6c45cd879c36adba20802db191530c1448dbce3567fedb0357e10a408bc216",
+    "train.jsonl": "607e984797b25af4862f2cd8c1c4ff7d6df9b8f7a8f237f1cf1ff16f29e1be5b",
+    "validation.jsonl": "f8be7ad17106ea22edca886a52724bdb939ef349b16abf5fe94062eb9ae64d2c",
+    "test.jsonl": "d2e61c33ff2d7b2cd59c217a6b0f1d786e75b768b85ee343c295e1abc2f7d877",
     "splits.jsonl": "35ab6e36c246ee84679fbc0b928af8046f8593bda91d6da32fce9b6261dec39a",
 }
 # 101 is a benign paraphrase. 102 joins the regulatory and missing-fact edits.

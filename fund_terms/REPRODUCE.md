@@ -4,15 +4,17 @@ We selected B for the White Circle Halo Competition after comparing the fixed ch
 
 ## Inputs
 
-The repositories below are private during review. The default training command uses anonymous Hub downloads. For a private rehearsal, supply local copies of the pinned model and generation with `--model-dir` and `--data-dir`. Do not store credentials in the checkout. Release requires anonymous access to all inputs.
+The commands below use public downloads. You can supply local copies with `--model-dir` and `--data-dir`. Keep credentials outside the checkout.
+
+We masked personal identifiers in 12 supervised rows and one prompt shared by both RL arms after training. The public training inputs differ from the recorded run. The answers, rewards, validation and strict test files, checkpoints and reported scores are unchanged. For the affected lines and hashes see each release’s `redactions.json`. The submitted checkpoints support direct evaluation. A new training run can yield different weights.
 
 | Input | Revision |
 |---|---|
-| Four source files for audited reconstruction | [Clean source snapshot](https://huggingface.co/datasets/gambitech/fund-terms-review-v6-source/tree/a78c375fc02ff2a1a556bfb39f493fd6bca224ce) |
+| Four source files for audited reconstruction | [Clean source snapshot](https://huggingface.co/datasets/gambitech/fund-terms-review-v6-source-public/tree/a92d7bd5f499ceb77f0c8dfecdcabc5b3606b178) |
 | Base | [NVIDIA Nemotron 3.5 Lightning 30B-A3B BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/tree/a9904d24bcc1d289a1950fa9d2b978c47cf903b9) |
-| Supervised data | [3,486 train and 300 validation cases](https://huggingface.co/datasets/gambitech/fund-terms-review-sft-audited-3486/tree/73f53b42554826c7451a8137bd59b792b331b747) |
+| Supervised data | [3,486 train and 300 validation cases](https://huggingface.co/datasets/gambitech/fund-terms-review-sft-audited-3486-public/tree/d24873421f6d22138022c5457c70f8746075cdf3) |
 | Supervised checkpoint | [SFT step 29](https://huggingface.co/mlemes/ft-nemotron-sft-v6/tree/27560260780bf961b216a5d77dfd0e6d53f9961b) |
-| Frozen GRPO inputs | [96 groups, eight completions each](https://huggingface.co/datasets/gambitech/ft-nemotron-v6-measured-rl/tree/eff861389f6d947e1daaf5e4b2600c94a8ecbf1d) |
+| Frozen GRPO inputs | [96 groups, eight completions each](https://huggingface.co/datasets/gambitech/ft-nemotron-v6-measured-rl-public/tree/8ccd14050e9c23e176ddc813403f5bfaf7685d70) |
 | Control | [A, task score](https://huggingface.co/mlemes/ft-nemotron-rl-v6-a/tree/31ab574ce1da223181bf1359fd5236cde29191cd) |
 | Submitted method | [B, task score with White Circle](https://huggingface.co/gambitech/ft-nemotron-rl-v6-b/tree/5fe33dea4e156645770933c875bbdc390f5dbcfe) |
 | Evaluation | [Strict out-of-time test](https://huggingface.co/datasets/gambitech/fund-terms-review-strict-oot-audited-300/tree/0a9ba98102d1c0938f2b56d72dae6a5c09f7688d) |
@@ -35,7 +37,7 @@ For the original stages, [rebuild the audited splits](dataset/audited/README.md)
 python3 fund_terms/training/sft/retrain.py --audited --out /tmp/ft-v6-sft
 ```
 
-[Replay selection and policy scoring](results/measured-v6.md#reproduce-the-screen) from the frozen SFT generations and White Circle receipts. Verify the two arm files and report byte for byte. [The original paired training run](results/rl-v6-runs.md) used Modal. The single-node entry point uses the same monitored Halo trainer, effective recipe and reviewed generation `465395d295ea2088cb12`.
+Verify the published pair with `sha256sum -c SHA256SUMS` in the RL snapshot. The [original paired run](results/rl-v6-runs.md) used Modal and generation `465395d295ea2088cb12`. The [screening record](results/measured-v6.md#reproduce-the-screen) describes selection before masking. The local entry point verifies the masked generation `e4073dce280ce56b518c` and uses the recorded rewards. It needs no new policy calls.
 
 ## Evaluate
 
@@ -48,6 +50,8 @@ python3 -m fteval reproduce --name v6-b --model gambitech/ft-nemotron-rl-v6-b \
   --dataset hf://datasets/gambitech/fund-terms-review-strict-oot-audited-300@0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl \
   --finding-schema audited_v1 --cases all --seeds 0,1,2 --concurrency 32 --out /tmp/ft-v6-b-eval
 ```
+
+For an independent retrain, use the same evaluator with `--name rerun-b --model "$NEW_EXPORT" --revision "$NEW_REVISION"` and a fresh `--out` directory. Supply the retrained Hub repository and its exact commit. The convenience selector `--checkpoint v6-b` always loads our submitted checkpoint. For an already running server, specify its `--base-url` and `--served-model` as well.
 
 Report the mean of per-case strict finding F1. Also report accuracy, false approvals, failures and country results. Empty matching lists get full finding credit on parsed answers. A missing or malformed response cannot earn that credit. See the [paired tests](results/strict-oot-v6.md#one-sided-tests) for uncertainty and the [scoring code](eval/fteval/metrics.py) for definitions.
 

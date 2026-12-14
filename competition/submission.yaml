@@ -95,7 +95,7 @@ optimization:
   dataset: ""
   subset: ""
   dataset_reason: ""
-  post: ""          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
+  post: "https://x.com/mlemeso/status/2132312716622602300"          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
                     # optimization, with a link to your writeup. Recommended for your final submission.
 
 # ------------------------------------------------------------------------------------------------------------
@@ -106,12 +106,12 @@ finetune:
                         # make it public for your final submission.
   recipe: "fund_terms/training/rl/config/grpo_v6_b.yaml"
   command: "python3 fund_terms/training/rl/retrain_b.py --out \"${TRAIN_OUT:-$(mktemp -d)/ft-v6-b}\""
-  dataset: "https://huggingface.co/datasets/gambitech/ft-nemotron-v6-measured-rl/tree/eff861389f6d947e1daaf5e4b2600c94a8ecbf1d"
+  dataset: "https://huggingface.co/datasets/gambitech/ft-nemotron-v6-measured-rl-public/tree/8ccd14050e9c23e176ddc813403f5bfaf7685d70"
   dataset_code: "fund_terms/training/rl/measured_screen.py"
   generated_with: ["OpenAI via OpenRouter BYOK: openai/gpt-6-luna", "OpenAI via OpenRouter BYOK: openai/gpt-6.1-terra", "OpenRouter via Mistral: deepseek/deepseek-v4.1-flash-1017", "OpenRouter via Mistral: z-ai/glm-5.3-flash", "OpenRouter via Mistral: mistralai/mistral-large-4-0", "OpenRouter via Nebius: deepseek/deepseek-v4.1-flash-1017 (US rewrites)", "OpenRouter via Groq: openai/gpt-oss-120b (rewrite checks)", "Brev vLLM: mlemes/ft-nemotron-sft-v6@27560260780bf961b216a5d77dfd0e6d53f9961b", "White Circle Halo: frozen policy receipts", "Source checks via OpenRouter: anthropic/claude-haiku-5.5 and openai/gpt-6-luna"]
   eval_command: "cd fund_terms/eval && python3 -m fteval reproduce --checkpoint \"${CHECKPOINT:-v6-b}\" --dataset \"${EVAL_DATA:-hf://datasets/gambitech/fund-terms-review-strict-oot-audited-300@0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl}\" --finding-schema audited_v1 --cases all --seeds \"${SEEDS:-0,1,2}\" --concurrency 32 --out \"${EVAL_OUT:-$(mktemp -d)/ft-eval}\" ${VLLM_SERVER_URL:+--base-url \"$VLLM_SERVER_URL\"}"
   eval_data: "https://huggingface.co/datasets/gambitech/fund-terms-review-strict-oot-audited-300/blob/0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl"
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/mlemeso/status/2132312716622602300"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
@@ -121,7 +121,7 @@ finetune:
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
   used: "White Circle flagged 157 of 768 answers and reduced 88 rewards. Modal ran SFT and two GRPO jobs on eight B200s each ($79.30 including setup and $46.06 including transfers). OpenRouter activity on Dec 1–9 showed $5.55 in routing credits and $72.87 in provider charges. OpenRouter routed OpenAI case generation, Anthropic page checks, Mistral-hosted screening of 1,386 filings and US rewrites via Nebius and Groq. Firecrawl used 307 Parse credits plus 13 for SEC retrieval. Baseten served a $0.0104 judge calibration and a separate estimated $1 screening pilot excluded from labels. NVIDIA Brev ran H100 evaluation. Hugging Face hosted the datasets and models. OpenAI Codex supported development. Lovable built the four-model dashboard and three selected recorded reviews. Its first two builds used 8.1 credits."
-  url: ""           # where to look at what you built, for example a demo
+  url: "https://fund-terms-review.lovable.app/"           # where to look at what you built, for example a demo
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------
@@ -138,7 +138,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -150,7 +150,7 @@ final_review: false
 #      for example trajectories.tar.gz.
 trajectories: []
 builds_on: ["https://github.com/whitecircle/halo/blob/4a6c0a60420262c1da8de11b32277a0d1bc1581b/examples/sft/nemotron_h/nemotron-3.5-lightning-ep8-lora.yaml", "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/tree/a9904d24bcc1d289a1950fa9d2b978c47cf903b9"]       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://fund-terms-review.lovable.app/"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
@@ -162,4 +162,4 @@ limitations: "Specialized JSON reviewer. Empty lists on clean drafts drive the R
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {"model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "sft": "https://huggingface.co/mlemes/ft-nemotron-sft-v6/tree/27560260780bf961b216a5d77dfd0e6d53f9961b", "sft_data": "https://huggingface.co/datasets/gambitech/fund-terms-review-sft-audited-3486/tree/73f53b42554826c7451a8137bd59b792b331b747", "generation": "465395d295ea2088cb12", "audited_code": "fund_terms/dataset/audited", "original_code": "fund_terms/dataset/casegen-pipeline", "arm_a": "https://huggingface.co/mlemes/ft-nemotron-rl-v6-a/tree/31ab574ce1da223181bf1359fd5236cde29191cd", "source": "https://huggingface.co/datasets/gambitech/fund-terms-review-v6-source/tree/a78c375fc02ff2a1a556bfb39f493fd6bca224ce", "sft_recipe": "fund_terms/training/sft/retrain.py", "reproduction": "fund_terms/REPRODUCE.md", "audit": "fund_terms/results/question-review.md"}
+extra: {"yan_post": "https://x.com/yan_kaled/status/2132314524762198148", "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "sft": "https://huggingface.co/mlemes/ft-nemotron-sft-v6/tree/27560260780bf961b216a5d77dfd0e6d53f9961b", "sft_data": "https://huggingface.co/datasets/gambitech/fund-terms-review-sft-audited-3486-public/tree/d24873421f6d22138022c5457c70f8746075cdf3", "generation": "e4073dce280ce56b518c", "recorded_generation": "465395d295ea2088cb12", "audited_code": "fund_terms/dataset/audited", "original_code": "fund_terms/dataset/casegen-pipeline", "arm_a": "https://huggingface.co/mlemes/ft-nemotron-rl-v6-a/tree/31ab574ce1da223181bf1359fd5236cde29191cd", "source": "https://huggingface.co/datasets/gambitech/fund-terms-review-v6-source-public/tree/a92d7bd5f499ceb77f0c8dfecdcabc5b3606b178", "sft_recipe": "fund_terms/training/sft/retrain.py", "reproduction": "fund_terms/REPRODUCE.md", "audit": "fund_terms/results/question-review.md"}

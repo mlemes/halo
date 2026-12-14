@@ -123,18 +123,36 @@ python3 -m casegen.assemble
 python3 -m casegen.fresh --historical historical-sources.txt --only new_filings.txt --assembled
 ```
 
-Convert the assembled test rows to the audited schema, then score Base and B on that same file. The conversion writes a new file; keep the casegen output unchanged.
+Pair each draft with its original filing before scoring. The same label builder used for the audited test removes inherited findings and treats unchanged filings as compliant references. This checks introduced defects. It does not establish formal approval. Use new, independently screened filings, review the resulting labels and freeze the file before scoring Base and B. This fresh sample has no fixed quotas or extra rewrites.
 
 ```bash
 cd ../audited
 python3 - "$CASEGEN_OUT/dataset/test.jsonl" "$CASEGEN_OUT/dataset/test-audited.jsonl" <<'PY'
 import json, sys
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
-from split_findings import convert
+from build_reference_test import candidates
+
 prompts = json.loads(Path("three-types-prompts.json").read_text(encoding="utf-8"))
 with open(sys.argv[1], encoding="utf-8") as source, open(sys.argv[2], "w", encoding="utf-8") as destination:
-    for line in source:
-        print(json.dumps(convert(json.loads(line), prompts), ensure_ascii=False), file=destination)
+    rows = (json.loads(line) for line in source)
+    seen = set()
+    for sha, group in groupby(rows, itemgetter("source_sha256")):
+        if sha in seen:
+            raise ValueError("group versions of each filing together")
+        seen.add(sha)
+        versions = {}
+        for row in group:
+            if row["slice"] not in ("standard", "combination"):
+                continue
+            if row["version"] in versions:
+                raise ValueError("duplicate version")
+            versions[row["version"]] = row
+        if 0 not in versions:
+            raise ValueError("missing original filing")
+        for case in candidates(versions, {}, prompts, versions=sorted(versions)):
+            print(json.dumps(case, ensure_ascii=False), file=destination)
 PY
 cd ../../eval
 FRESH="$CASEGEN_OUT/dataset/test-audited.jsonl"
@@ -158,7 +176,7 @@ python3 -m fteval reproduce --name base --finding-schema audited_v1 --cases all 
   --seeds 0,1,2 --out /tmp/ft-v6-test --dry-run
 ```
 
-For validation, use `hf://datasets/gambitech/fund-terms-review-sft-audited-3486@73f53b42554826c7451a8137bd59b792b331b747/validation.jsonl`, seed 0 and a separate output directory. T1 and T2 show per-case F1 and recall, matching the paired test. The pooled metrics remain in the slice tables.
+For validation, use `hf://datasets/gambitech/fund-terms-review-sft-audited-3486-public@d24873421f6d22138022c5457c70f8746075cdf3/validation.jsonl`, seed 0 and a separate output directory. T1 and T2 show per-case F1 and recall, matching the paired test. The pooled metrics remain in the slice tables.
 
 ## 1. Add a model version
 
@@ -280,6 +298,6 @@ The supervised model correctly classified 113 of 300 validation cases. It incorr
 python3 -m fteval reproduce --name v6-sft --model mlemes/ft-nemotron-sft-v6 \
   --revision 27560260780bf961b216a5d77dfd0e6d53f9961b --served-model v6-sft \
   --base-url http://127.0.0.1:18779/v1 --finding-schema audited_v1 \
-  --dataset hf://datasets/gambitech/fund-terms-review-sft-audited-3486@73f53b42554826c7451a8137bd59b792b331b747/validation.jsonl \
+  --dataset hf://datasets/gambitech/fund-terms-review-sft-audited-3486-public@d24873421f6d22138022c5457c70f8746075cdf3/validation.jsonl \
   --seeds 0 --cases all --concurrency 32 --out runs/validation-v6-sft
 ```

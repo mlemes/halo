@@ -22,8 +22,8 @@ import prepare_data  # noqa: E402
 from test_modal_app_helpers import _fake_train_env, _info, load_modal_app, write_run  # noqa: E402
 from test_prepare_data_helpers import FakeTokenizer, case, write_split, write_sums  # noqa: E402
 
-REPO = "gambitech/fund-terms-review-sft-audited-3486"
-REVISION = "73f53b42554826c7451a8137bd59b792b331b747"
+REPO = "gambitech/fund-terms-review-sft-audited-3486-public"
+REVISION = "d24873421f6d22138022c5457c70f8746075cdf3"
 ALLOWED = {"train.jsonl", "validation.jsonl", "SHA256SUMS"}
 FIXED = 98304
 

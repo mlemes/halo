@@ -12,6 +12,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Best-use tracks: modal, openrouter, firecrawl, baseten, white-circle, lovable
 - Team lead: @mlemes
 - Branch of the public fork that holds the final code: review/rl-b-submission
+- [Report](https://fund-terms-review.lovable.app/) · Posts by [Marcus](https://x.com/mlemeso/status/2132312716622602300) and [Yan](https://x.com/yan_kaled/status/2132314524762198148)
 
 ## What changed and why
 
@@ -35,11 +36,11 @@ NVIDIA Nemotron 3.5 Lightning BF16, Halo’s Nemotron LoRA and offline GRPO reci
 
 ## Platforms used
 
-Modal ran SFT ($79.30) and both RL arms ($46.06). White Circle flagged 157 of 768 saved answers and lowered 88 scores. OpenRouter routed generation and screening. Firecrawl used 307 Parse and 13 retrieval credits. Baseten served a $0.0104 judge calibration. Brev ran evaluation. Hugging Face holds the private inputs and checkpoints. Lovable’s first two dashboard builds used 8.1 credits. [Platform details](../fund_terms/REPRODUCE.md#platform-evidence).
+Modal ran SFT ($79.30) and both RL arms ($46.06). White Circle flagged 157 of 768 saved answers and lowered 88 scores. OpenRouter routed generation and screening. Firecrawl used 307 Parse and 13 retrieval credits. Baseten served a $0.0104 judge calibration. Brev ran evaluation. Hugging Face hosts the data and checkpoints. Lovable’s first two dashboard builds used 8.1 credits. [Platform details](../fund_terms/REPRODUCE.md#platform-evidence).
 
 ## Limits
 
-Private artifacts prevent anonymous reproduction. We selected B after testing. An exploratory [blinded model review](../fund_terms/results/question-review.md) checked missing facts. General capabilities remain untested. No result certifies regulatory approval.
+Personal IDs are masked in the public training copies. We selected B after testing. An exploratory [blinded model review](../fund_terms/results/question-review.md) checked missing facts. General capabilities remain untested. No result certifies regulatory approval.
 
 ## Acknowledgment
 

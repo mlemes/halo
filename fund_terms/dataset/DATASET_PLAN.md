@@ -83,7 +83,7 @@ python3 "$module/select_br_classes.py" \
 
 ```bash
 export SOURCE="$(mktemp -d)"
-hf download gambitech/fund-terms-review-v6-source --repo-type dataset --revision a78c375fc02ff2a1a556bfb39f493fd6bca224ce --local-dir "$SOURCE"
+hf download gambitech/fund-terms-review-v6-source-public --repo-type dataset --revision a92d7bd5f499ceb77f0c8dfecdcabc5b3606b178 --local-dir "$SOURCE"
 (cd "$SOURCE" && sha256sum -c SHA256SUMS)
 export CASEGEN_INPUTS="$SOURCE/casegen"
 pins="$PWD/fund_terms/dataset/casegen-pipeline/rule-inputs.sha256"

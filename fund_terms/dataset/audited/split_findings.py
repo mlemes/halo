@@ -116,7 +116,7 @@ def replay(source, destination):
     prompts = json.loads((here / "three-types-prompts.json").read_text(encoding="utf-8"))
     draw = list(map(int, (here / "three-types.lines").read_text().splitlines()))
     expected = {
-        "train": "79e7dab16a2a8ca451a950136c5c6644dd75c4fa9a23b5a73e9926511e0cabc9",
+        "train": "607e984797b25af4862f2cd8c1c4ff7d6df9b8f7a8f237f1cf1ff16f29e1be5b",
         "validation": "cf08df9db6558989427f12f87d924d4283ee06512df6c59541a635a5b3ac7095",
     }
     for split, digest in expected.items():

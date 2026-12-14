@@ -55,10 +55,10 @@ MODEL_FILES = (
     "tokenizer.json",
     "tokenizer_config.json",
 )
-DATA_REPO = "gambitech/ft-nemotron-v6-measured-rl"
-DATA_REVISION = "eff861389f6d947e1daaf5e4b2600c94a8ecbf1d"
+DATA_REPO = "gambitech/ft-nemotron-v6-measured-rl-public"
+DATA_REVISION = "8ccd14050e9c23e176ddc813403f5bfaf7685d70"
 DATA_FILES = ("arm_a.jsonl", "arm_b.jsonl", "report.json")
-GENERATION = "465395d295ea2088cb12"
+GENERATION = "e4073dce280ce56b518c"
 EXPORT_DIGEST = "72d07e7e632d6417d57f4734e4999291b133b0c82cd32e3b04f41a9b2a61715e"
 IGNORED_HUB_FILES = (".gitattributes", "README.md", "LICENSE", "NOTICE")
 
