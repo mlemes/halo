@@ -1,0 +1,30 @@
+{
+  "vanilla": {
+    "correct": 22,
+    "macroF1": 16.933333333333334,
+    "complete_correct": 0,
+    "both_hit": 0.6666666666666666,
+    "unsafe": 46
+  },
+  "sft": {
+    "correct": 43,
+    "macroF1": 40.81333333333333,
+    "complete_correct": 43,
+    "both_hit": 17.666666666666668,
+    "unsafe": 12.666666666666666
+  },
+  "control": {
+    "correct": 43.333333333333336,
+    "macroF1": 41.89,
+    "complete_correct": 43,
+    "both_hit": 16,
+    "unsafe": 17.333333333333332
+  },
+  "hybrid2": {
+    "correct": 47,
+    "macroF1": 45.71666666666667,
+    "complete_correct": 46.333333333333336,
+    "both_hit": 14,
+    "unsafe": 15.333333333333334
+  }
+}

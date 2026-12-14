@@ -1,45 +1,35 @@
-# Submission
+# Can Gemma decide when a Brazilian fund needs more evidence?
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
+**White Circle Halo Competition · ft-gemma · Team lead: @mlemes**
 
-## Track
+The public fork branch for this submission is [ft-gemma-fund-review](https://github.com/mlemes/halo/tree/ft-gemma-fund-review). This is the team's separate Gemma study. Our Nemotron entry reviews whole filings.
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+A Brazilian fund team receives a request in Portuguese. Gemma searches the filing and applicable CVM rules, reads selected passages and decides whether to proceed, intervene or request more information. We trained on multi-turn demonstrations with Halo, then compared two offline GRPO updates on the same investigations. Both rewarded correct decisions and opening reference passages. One also used White Circle to check the full conversation.
 
-## What changed and why
+## Results
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+| Model | Decision accuracy | Macro F1 |
+|---|---:|---:|
+| Gemma 4 E4B IT | 22.00% | 16.93% |
+| Supervised | 43.00% | 40.81% |
+| Local GRPO | 43.33% | 41.89% |
+| GRPO with White Circle | 47.00% | 45.72% |
 
-## Result
+Each row averages decoding seeds 428, 429 and 430 on the same 100 development requests. We selected the White Circle checkpoint for its sampled results. The paired interval for its advantage over local GRPO includes zero. Supervised training made fewer incorrect approvals and gave better greedy accuracy. These synthetic tasks have model-reviewed labels. They cannot establish readiness for real approvals.
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+## Reproduce
 
-## How to reproduce
+Use the public Halo Hopper 1.3.1 image on an H200. Run from this branch's root.
 
 ```bash
-# the one command from run.command in submission.yaml
+python gemma_review/run.py evaluate --model both
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+The command downloads pinned public data and adapters. Use `python gemma_review/run.py replay` to verify saved responses and rewards without a GPU. [Methods and source credits](../gemma_review/README.md) · [Results](../gemma_review/RESULTS.md) · [Article](https://huggingface.co/spaces/yankaled/halo-gemma-fund-review) · [Model](https://huggingface.co/yankaled/halo-gemma-fund-review) · [Dataset and trajectories](https://huggingface.co/datasets/yankaled/halo-gemma-fund-review) · [X](https://x.com/yan_kaled/status/2132374290700042503)
 
-## What it builds on
-
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
-
-## Limits
-
-<!-- Where it does not help, what it costs, what you did not test. -->
+We used Google Gemma, White Circle Halo, CVM fund filings and Resolution 175. OpenRouter served the scenario generator. Hugging Face Jobs ran training and evaluation. The article reports usage.
 
 ## Acknowledgment
 
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
-
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @mlemes, 2026-12-07
+- Rules read and accepted by: @yankaled, 2026-12-08
