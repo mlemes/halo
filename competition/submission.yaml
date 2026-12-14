@@ -102,14 +102,14 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: "https://huggingface.co/mlemes/ft-nemotron-rl-v6-b/tree/5fe33dea4e156645770933c875bbdc390f5dbcfe"
+  checkpoint: "https://huggingface.co/gambitech/ft-nemotron-rl-v6-b/tree/5fe33dea4e156645770933c875bbdc390f5dbcfe"
                         # make it public for your final submission.
   recipe: "fund_terms/training/rl/config/grpo_v6_b.yaml"
   command: "python3 fund_terms/training/rl/retrain_b.py --out \"${TRAIN_OUT:-$(mktemp -d)/ft-v6-b}\""
   dataset: "https://huggingface.co/datasets/mlemes/ft-nemotron-v6-measured-rl/tree/eff861389f6d947e1daaf5e4b2600c94a8ecbf1d"
   dataset_code: "fund_terms/training/rl/measured_screen.py"
   generated_with: ["OpenAI via OpenRouter BYOK: openai/gpt-6-luna", "OpenAI via OpenRouter BYOK: openai/gpt-6.1-terra", "OpenRouter via Mistral: deepseek/deepseek-v4.1-flash-1017", "OpenRouter via Mistral: z-ai/glm-5.3-flash", "OpenRouter via Mistral: mistralai/mistral-large-4-0", "OpenRouter via Nebius: deepseek/deepseek-v4.1-flash-1017 (US rewrites)", "OpenRouter via Groq: openai/gpt-oss-120b (rewrite checks)", "Brev vLLM: mlemes/ft-nemotron-sft-v6@27560260780bf961b216a5d77dfd0e6d53f9961b", "White Circle Halo: frozen policy receipts"]
-  eval_command: "cd fund_terms/eval && python3 -m fteval reproduce --name \"${LABEL:-v6-b}\" --model \"${MODEL:-mlemes/ft-nemotron-rl-v6-b}\" --revision \"${REVISION:-5fe33dea4e156645770933c875bbdc390f5dbcfe}\" --dataset hf://datasets/gambitech/fund-terms-review-strict-oot-audited-300@0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl --finding-schema audited_v1 --cases all --seeds \"${SEEDS:-0,1,2}\" --concurrency 32 --out \"${EVAL_OUT:-/tmp/ft-oot-${SEEDS:-0,1,2}}\" ${VLLM_SERVER_URL:+--base-url \"$VLLM_SERVER_URL\"}"
+  eval_command: "cd fund_terms/eval && python3 -m fteval reproduce --name \"${LABEL:-v6-b}\" --model \"${MODEL:-gambitech/ft-nemotron-rl-v6-b}\" --revision \"${REVISION:-5fe33dea4e156645770933c875bbdc390f5dbcfe}\" --dataset hf://datasets/gambitech/fund-terms-review-strict-oot-audited-300@0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl --finding-schema audited_v1 --cases all --seeds \"${SEEDS:-0,1,2}\" --concurrency 32 --out \"${EVAL_OUT:-/tmp/ft-oot-${SEEDS:-0,1,2}}\" ${VLLM_SERVER_URL:+--base-url \"$VLLM_SERVER_URL\"}"
   eval_data: "https://huggingface.co/datasets/gambitech/fund-terms-review-strict-oot-audited-300/blob/0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl"
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup

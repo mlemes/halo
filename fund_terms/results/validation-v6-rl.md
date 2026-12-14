@@ -82,7 +82,7 @@ python3 -m fteval reproduce --name v6-a --model mlemes/ft-nemotron-rl-v6-a \
   --revision 31ab574ce1da223181bf1359fd5236cde29191cd \
   --dataset "$dataset" --finding-schema audited_v1 --cases all \
   --seeds 0 --concurrency 32 --out /tmp/ft-validation-v6-rl
-python3 -m fteval reproduce --name v6-b --model mlemes/ft-nemotron-rl-v6-b \
+python3 -m fteval reproduce --name v6-b --model gambitech/ft-nemotron-rl-v6-b \
   --revision 5fe33dea4e156645770933c875bbdc390f5dbcfe \
   --dataset "$dataset" --finding-schema audited_v1 --cases all \
   --seeds 0 --concurrency 32 --out /tmp/ft-validation-v6-rl

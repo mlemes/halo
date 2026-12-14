@@ -14,8 +14,10 @@ The repositories below are private during review. The default training command u
 | Supervised checkpoint | [SFT step 29](https://huggingface.co/mlemes/ft-nemotron-sft-v6/tree/27560260780bf961b216a5d77dfd0e6d53f9961b) |
 | Frozen GRPO inputs | [96 groups, eight completions each](https://huggingface.co/datasets/mlemes/ft-nemotron-v6-measured-rl/tree/eff861389f6d947e1daaf5e4b2600c94a8ecbf1d) |
 | Control | [A, task score](https://huggingface.co/mlemes/ft-nemotron-rl-v6-a/tree/31ab574ce1da223181bf1359fd5236cde29191cd) |
-| Submitted method | [B, task score with White Circle](https://huggingface.co/mlemes/ft-nemotron-rl-v6-b/tree/5fe33dea4e156645770933c875bbdc390f5dbcfe) |
+| Submitted method | [B, task score with White Circle](https://huggingface.co/gambitech/ft-nemotron-rl-v6-b/tree/5fe33dea4e156645770933c875bbdc390f5dbcfe) |
 | Evaluation | [Strict out-of-time test](https://huggingface.co/datasets/gambitech/fund-terms-review-strict-oot-audited-300/tree/0a9ba98102d1c0938f2b56d72dae6a5c09f7688d) |
+
+The original run records preserve the personal namespace used during evaluation. The transfer to `gambitech` kept revision `5fe33dea4e156645770933c875bbdc390f5dbcfe` and all 20 files unchanged.
 
 ## Train B on one node
 
@@ -41,7 +43,7 @@ Run the following on one H100 PCIe 80 GB using the public Halo vLLM image identi
 
 ```bash
 cd fund_terms/eval
-python3 -m fteval reproduce --name v6-b --model mlemes/ft-nemotron-rl-v6-b \
+python3 -m fteval reproduce --name v6-b --model gambitech/ft-nemotron-rl-v6-b \
   --revision 5fe33dea4e156645770933c875bbdc390f5dbcfe \
   --dataset hf://datasets/gambitech/fund-terms-review-strict-oot-audited-300@0a9ba98102d1c0938f2b56d72dae6a5c09f7688d/test.jsonl \
   --finding-schema audited_v1 --cases all --seeds 0,1,2 --concurrency 32 --out /tmp/ft-v6-b-eval

@@ -159,7 +159,7 @@ modal run modal_app.py --step train --audited --arm both --tag "$TAG" --generati
 
 For evaluation set `finding_schema: audited_v1` in the evaluation configuration. The historical schema remains the default. Pin the new evaluation releases and models before using an external job. Score the same seeds for base, SFT, A and B. A policy benefit requires independent evaluation of fresh answers.
 
-Use the pinned private checkpoint from [mlemes/ft-nemotron-sft-v6](https://huggingface.co/mlemes/ft-nemotron-sft-v6). Store the selected weights privately in [mlemes/ft-nemotron-rl-v6-a](https://huggingface.co/mlemes/ft-nemotron-rl-v6-a) for arm A and [mlemes/ft-nemotron-rl-v6-b](https://huggingface.co/mlemes/ft-nemotron-rl-v6-b) for arm B. Record the exact uploaded revisions before evaluation. Only models selected for later public release go under `gambitech`. Keep the personal repositories private.
+Use the pinned private checkpoint from [mlemes/ft-nemotron-sft-v6](https://huggingface.co/mlemes/ft-nemotron-sft-v6). The private checkpoints are [mlemes/ft-nemotron-rl-v6-a](https://huggingface.co/mlemes/ft-nemotron-rl-v6-a) for arm A and [gambitech/ft-nemotron-rl-v6-b](https://huggingface.co/gambitech/ft-nemotron-rl-v6-b) for arm B. After evaluation, we transferred B to the organization at the same revision. A and SFT remain private in the personal account.
 
 ### Sponsor routing
 

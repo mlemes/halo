@@ -35,7 +35,7 @@ NVIDIA Nemotron 3.5 Lightning BF16, Halo’s Nemotron LoRA and offline GRPO reci
 
 ## Platforms used
 
-Modal trained the models. White Circle scored frozen answers. OpenRouter routed generation and screening, Firecrawl supported extraction and Baseten served a calibration. Brev ran inference, Hugging Face hosts artifacts and Lovable holds the private draft.
+Modal trained the models. White Circle scored frozen answers. OpenRouter routed generation and screening, Firecrawl supported extraction and Baseten served a calibration. Brev ran inference, Hugging Face hosts B privately under gambitech and Lovable holds the private draft.
 
 ## Limits
 

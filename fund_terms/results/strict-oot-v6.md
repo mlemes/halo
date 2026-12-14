@@ -142,7 +142,7 @@ evaluate_checkpoint() {
     --dataset "$dataset" --finding-schema audited_v1 --cases all \
     --seeds 0,1,2 --concurrency 32 --out /tmp/ft-strict-oot-v6
 }
-evaluate_checkpoint v6-b mlemes/ft-nemotron-rl-v6-b 5fe33dea4e156645770933c875bbdc390f5dbcfe
+evaluate_checkpoint v6-b gambitech/ft-nemotron-rl-v6-b 5fe33dea4e156645770933c875bbdc390f5dbcfe
 evaluate_checkpoint v6-a mlemes/ft-nemotron-rl-v6-a 31ab574ce1da223181bf1359fd5236cde29191cd
 evaluate_checkpoint v6-sft mlemes/ft-nemotron-sft-v6 27560260780bf961b216a5d77dfd0e6d53f9961b
 evaluate_checkpoint base nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 a9904d24bcc1d289a1950fa9d2b978c47cf903b9
