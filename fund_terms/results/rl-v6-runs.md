@@ -1,6 +1,6 @@
 # V6 paired offline GRPO runs
 
-Both runs started from the [same SFT model](https://huggingface.co/mlemes/ft-nemotron-sft-v6/tree/27560260780bf961b216a5d77dfd0e6d53f9961b). We used Halo 1.3.0 on eight Modal B200 GPUs with seed 42. Both runs used all 96 groups from [the measured dataset](https://huggingface.co/datasets/mlemes/ft-nemotron-v6-measured-rl/tree/eff861389f6d947e1daaf5e4b2600c94a8ecbf1d). The learning rate and cumulative answer token count matched at every step. Both processed 193,483 unmasked answer tokens. We skipped the separate pilot.
+Both runs started from the [same SFT model](https://huggingface.co/mlemes/ft-nemotron-sft-v6/tree/27560260780bf961b216a5d77dfd0e6d53f9961b). We used Halo 1.3.0 on eight Modal B200 GPUs with seed 42. Both runs used all 96 groups from [the measured dataset](https://huggingface.co/datasets/gambitech/ft-nemotron-v6-measured-rl/tree/eff861389f6d947e1daaf5e4b2600c94a8ecbf1d). The learning rate and cumulative answer token count matched at every step. Both processed 193,483 unmasked answer tokens. We skipped the separate pilot.
 
 | December 13, 2026 | [A · Task reward](https://huggingface.co/mlemes/ft-nemotron-rl-v6-a/tree/31ab574ce1da223181bf1359fd5236cde29191cd) | [B · Task reward with White Circle](https://huggingface.co/gambitech/ft-nemotron-rl-v6-b/tree/5fe33dea4e156645770933c875bbdc390f5dbcfe) |
 |---|---:|---:|

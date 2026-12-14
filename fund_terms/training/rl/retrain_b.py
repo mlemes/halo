@@ -55,7 +55,7 @@ MODEL_FILES = (
     "tokenizer.json",
     "tokenizer_config.json",
 )
-DATA_REPO = "mlemes/ft-nemotron-v6-measured-rl"
+DATA_REPO = "gambitech/ft-nemotron-v6-measured-rl"
 DATA_REVISION = "eff861389f6d947e1daaf5e4b2600c94a8ecbf1d"
 DATA_FILES = ("arm_a.jsonl", "arm_b.jsonl", "report.json")
 GENERATION = "465395d295ea2088cb12"

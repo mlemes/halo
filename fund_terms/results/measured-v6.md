@@ -1,6 +1,6 @@
 # Measured White Circle training sample
 
-[Private paired dataset](https://huggingface.co/datasets/mlemes/ft-nemotron-v6-measured-rl/tree/eff861389f6d947e1daaf5e4b2600c94a8ecbf1d) · Generation `465395d295ea2088cb12` · [Launch pin](../training/rl/config/targeted_release.json)
+[Private paired dataset](https://huggingface.co/datasets/gambitech/ft-nemotron-v6-measured-rl/tree/eff861389f6d947e1daaf5e4b2600c94a8ecbf1d) · Generation `465395d295ea2088cb12` · [Launch pin](../training/rl/config/targeted_release.json)
 
 White Circle changed the relative advantage of distinct answers with the correct verdict on **45 of 96 training cases** (46.9%). Brazil had 26 and the US had 19. Both passed the minimum of 16. [Both training runs completed](rl-v6-runs.md).
 

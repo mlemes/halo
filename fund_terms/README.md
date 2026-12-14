@@ -1,6 +1,6 @@
 # Fund Terms Review
 
-**Current entry · V6 RL B**
+**Current entry · V6 RL B** · [Lovable report and demo source](https://github.com/GambiTechnologies/fund-terms-review)
 
 Fund counsel and compliance staff check whether a draft needs an edit, a missing fact or no action. The model proposes a decision for human review. It must never clear filings on its own.
 
